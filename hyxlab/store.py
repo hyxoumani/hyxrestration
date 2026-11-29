@@ -1740,6 +1740,27 @@ class Store:
         )
         return int(n)
 
+    def poly_rewrite_results(self, rows: list[tuple[str, str, str]]) -> int:
+        """Set `result` to `new` on each polymarket market of `(market_id,
+        old, new)` that still carries `old` -- the one-shot re-derivation of
+        settlements archived under `prices[0] > 0.5`
+        (`collector.poly_result_repair`, mistakes #253). A row a sweep
+        rewrote since `old` was read is left alone. Returns the number of
+        rows changed."""
+        if not rows:
+            return 0
+        self.conn.execute(
+            "CREATE OR REPLACE TEMP TABLE _repair(m VARCHAR, old VARCHAR, new VARCHAR)"
+        )
+        self.conn.executemany("INSERT INTO _repair VALUES (?, ?, ?)", rows)
+        where = "m.venue = 'polymarket' AND m.market_id = r.m AND m.result = r.old"
+        n = self.conn.execute(
+            f"SELECT count(*) FROM markets m, _repair r WHERE {where}"
+        ).fetchone()[0]
+        self.conn.execute(f"UPDATE markets AS m SET result = r.new FROM _repair r WHERE {where}")
+        self.conn.execute("DROP TABLE _repair")
+        return int(n)
+
     def poly_price_watermarks(self) -> dict[str, datetime]:
         """token_id -> latest captured price ts (for incremental backfill)."""
         rows = self.conn.execute(

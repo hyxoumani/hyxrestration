@@ -70,6 +70,12 @@ ALLOWED: dict[str, tuple[str, str]] = {
         "one-shot un-resolve (mistakes #131): journal scrape, parse and prefix"
         " resolution on a READ-ONLY store, one writer_burst for the UPDATE",
     ),
+    "collector/poly_result_repair.py::main": (
+        "BURST",
+        "one-shot settlement re-derivation (mistakes #253): the archived"
+        " results are read on a READ-ONLY store, every Gamma request happens"
+        " with nothing held, one writer_burst for the UPDATE",
+    ),
     "collector/reconcile.py::reconcile": (
         "BURST",
         "a batch that resolved to nothing takes no lock at all",
@@ -418,6 +424,7 @@ def test_the_mutator_set_is_derived_and_complete():
         "mark_trades_swept",
         "mark_trades_swept_many",
         "poly_unset_results",
+        "poly_rewrite_results",
         "set_schema_version",
         "set_watermark",
         "upsert_markets",

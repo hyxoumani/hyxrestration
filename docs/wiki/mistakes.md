@@ -5737,6 +5737,16 @@ Format: what happened → root cause → error type → prevention tier
     can put there before writing the comparison, and give the ones that
     are not a verdict their own name -- a default arm is a decision made
     on behalf of every case you did not think of.**
+    **Archived rows repaired 2026-11-29 08:51Z**
+    (`collector.poly_result_repair`): Gamma serves closed markets by
+    condition id only with `closed=true` (without it, 0 rows for 20 ids),
+    100 ids a request in 0.18 s and a 414 at 120, so the 194,647 rows
+    filed `yes`/`no` were re-read in 2,596 requests over 30 min with no
+    lock held. Measured: 884 `no` rows are venue voids (0.82% of
+    107,973), 0 flipped sides, 0 undecided, 0 wrong `yes` rows, 2 not
+    served. The 1% guess above (~1,900) was double the truth. Written in
+    one 0.2 s burst, guarded on the row still carrying the result that
+    was read; the change list is kept as the undo record.
 
 252. **2026-11-27 20:36Z -- the test suite wrote 91.6 GB a run to the disk
     the stream flushes to, 86.3 GB of it zeros nobody read** (class: a

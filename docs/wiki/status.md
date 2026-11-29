@@ -193,23 +193,19 @@ state only — disable anytime with `systemctl --user disable --now`).
 
 ## Small follow-ups (agent-actionable)
 
-- **Repair archived Polymarket results (mistakes #253, opened 2026-11-27):**
-  rows written before the fix file a venue-voided (50/50) market as `no`.
-  Re-read the closed markets by condition id from Gamma (rate-budgeted,
-  off the sweep hours; ~107k `no` rows) and set `void` where the venue's
-  prices are not terminal. Nothing reads a Polymarket settlement today,
-  so it is owed before the first Polymarket-side scorer, not sooner.
-  **Scope narrowed 2026-11-29:** the sweep re-upserts the Gamma row of
-  every closed market it enumerates (`INSERT OR REPLACE`, end date in the
-  last 7 days), so each run on the new derivation repairs that window by
-  itself. Baseline on the 11-28 03:30Z slot: 107,877 `no` / 86,584 `yes` /
-  6,692 unresolved / 0 `void`; 6,123 of the `no` rows close on or after
-  11-22. At the venue's measured rate (5 void of 190 `no` among the 300
-  latest closes, 2.6%) the 11-29 04:15Z sweep should turn on the order of
-  160 of them `void` -- a count near 0 means the upsert did not rewrite
-  them, not that there were none. Read it on the first backup slot after
-  that sweep's done line. The job still owed is the 101,754 `no` rows
-  closed before 11-22, which no sweep enumerates again.
+- ~~Repair archived Polymarket results (mistakes #253, opened 2026-11-27)~~
+  **DONE 2026-11-29 08:51Z** (`collector.poly_result_repair`): every row
+  archived `yes`/`no` (194,647) re-read from Gamma by condition id and
+  run through the sweep's own `gamma_result`; 884 `no` rows are markets
+  the venue voided (0.82% of the `no` rows), nothing else differs (no
+  flipped side, no undecided row, no `yes` row), 2 ids not served and
+  left as archived. 883 written in one 0.2 s burst (the 884th the running
+  sweep had already rewritten); the archive reads 107,307 `no` / 86,814
+  `yes` / 885 `void`. The change list, which is also the undo record, is
+  `data/runs/poly_result_repair.20261129.csv`. This covered the last 7
+  days too, so the earlier "expect ~160 `void` on the first slot after
+  the 11-29 sweep" check is superseded: the next slot should read 885 or
+  a few more.
 
 - ~~Sweep-shrink tripwire~~ DONE 2026-07-11 (QA: last completed day vs
   prior-week peak, 0.5 threshold; reachability check is now lock-aware
