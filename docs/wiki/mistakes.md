@@ -5678,6 +5678,42 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+253. **2026-11-27 21:40Z -- a Polymarket market the venue resolved 50/50 was
+    archived as a NO** (class: a two-valued reading of a three-valued
+    fact -- the else-arm of a threshold swallowing the case nobody
+    listed). `gamma_market_info` set `result = "yes" if prices[0] > 0.5
+    else "no"` for every closed market with two outcome prices, since
+    2026-07-08. A market the venue voids (a cancelled match, a tie)
+    closes at `["0.5", "0.5"]`, and 0.5 is not above 0.5. Measured on the
+    venue's API the day it was found: 5 of the 500 most recently closed
+    markets, all `umaResolutionStatus: resolved`, all esports/sports; 0
+    with any other non-terminal pair. The archive holds 107,217
+    Polymarket `no` and 86,024 `yes` rows and does not store the outcome
+    prices, so how many of the `no` rows are voids is NOT measured from
+    it (1% of that sample would be ~1,900; the swept universe is not the
+    venue's universe). Found sideways: a cross-venue outcome comparison
+    turned up one Polymarket result that disagreed with Kalshi's, the API
+    showed that one was the venue's own (an abandoned duplicate listing
+    resolved YES in May), and reading the derivation to rule it out
+    showed the arm that was wrong. **Cost so far: none read** -- every
+    consumer of a settlement today is Kalshi-side (atlas, QA, the
+    backtests), and no Polymarket pair is in the watchlist; the first
+    Polymarket-side scorer would have paid NO holders in full on a
+    market that paid both sides half. Fixed: `gamma_result` -- terminal
+    prices (>= 0.99 against <= 0.01) settle yes/no; anything else the
+    venue marked resolved, or an exact 0.5/0.5, is `void`; a closed row
+    with non-terminal prices and no resolution is left `''` for the next
+    sweep. `void` is settled for the sweep's resolved-skip (`result <>
+    ''`) and absent for every scorer (`result IN ('yes','no')`), the same
+    contract Kalshi's `scalar` already has. 4 tests, 6 mutants red, each
+    asserted to land. **Not repaired: the rows already archived** --
+    re-reading ~107k closed markets from the venue by condition id is a
+    separate, rate-budgeted job (backlog). **Rule: when a venue field is
+    turned into a verdict by a threshold, enumerate the values the venue
+    can put there before writing the comparison, and give the ones that
+    are not a verdict their own name -- a default arm is a decision made
+    on behalf of every case you did not think of.**
+
 252. **2026-11-27 20:36Z -- the test suite wrote 91.6 GB a run to the disk
     the stream flushes to, 86.3 GB of it zeros nobody read** (class: a
     tenant of a shared resource that was never enumerated because it is

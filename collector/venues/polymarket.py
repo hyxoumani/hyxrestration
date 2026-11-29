@@ -529,14 +529,47 @@ def trades_tail(
     return out[:max_offset]
 
 
+#: An outcome price at or past this is a resolution, not a quote.
+RESULT_TERMINAL = 0.99
+
+
+def gamma_result(m: dict[str, Any]) -> str:
+    """A closed Gamma row's settlement: 'yes' / 'no' when the outcome prices
+    are terminal (1/0), 'void' when the venue resolved the market at
+    anything else, '' when it is open or not decided yet.
+
+    Until 2026-11-27 this was `prices[0] > 0.5`, which files a market the
+    venue resolved 50/50 (a cancelled match, a tie) as a NO: measured that
+    day on the 500 most recently closed markets, 5 were `["0.5", "0.5"]`
+    with `umaResolutionStatus` `resolved` (mistakes #253). Every consumer of
+    a settlement filters `result IN ('yes', 'no')`, as it does for Kalshi's
+    'scalar', and the sweep's resolved-skip reads `result <> ''`, so 'void'
+    is settled for the fetcher and absent for the scorer. A closed row with
+    non-terminal prices the venue has NOT marked resolved stays '' and is
+    read again by the next sweep rather than guessed at."""
+    outcome_prices = m.get("outcomePrices")
+    if not m.get("closed") or not outcome_prices:
+        return ""
+    try:
+        raw = json.loads(outcome_prices) if isinstance(outcome_prices, str) else outcome_prices
+        prices = [float(x) for x in raw]
+    except (TypeError, ValueError):
+        return ""
+    if len(prices) != 2:
+        return ""
+    first, second = prices
+    if first >= RESULT_TERMINAL and second <= 1.0 - RESULT_TERMINAL:
+        return "yes"
+    if second >= RESULT_TERMINAL and first <= 1.0 - RESULT_TERMINAL:
+        return "no"
+    if m.get("umaResolutionStatus") == "resolved" or (first == 0.5 and second == 0.5):
+        return "void"
+    return ""
+
+
 def gamma_market_info(m: dict[str, Any]) -> MarketInfo:
     """Gamma market row → MarketInfo (market_id = conditionId)."""
-    outcome_prices = m.get("outcomePrices")
-    result = ""
-    if m.get("closed") and outcome_prices:
-        prices = json.loads(outcome_prices) if isinstance(outcome_prices, str) else outcome_prices
-        if len(prices) == 2:
-            result = "yes" if float(prices[0]) > 0.5 else "no"
+    result = gamma_result(m)
     end = m.get("endDate")
     return MarketInfo(
         venue=VENUE,

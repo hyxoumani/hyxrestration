@@ -193,6 +193,13 @@ state only — disable anytime with `systemctl --user disable --now`).
 
 ## Small follow-ups (agent-actionable)
 
+- **Repair archived Polymarket results (mistakes #253, opened 2026-11-27):**
+  rows written before the fix file a venue-voided (50/50) market as `no`.
+  Re-read the closed markets by condition id from Gamma (rate-budgeted,
+  off the sweep hours; ~107k `no` rows) and set `void` where the venue's
+  prices are not terminal. Nothing reads a Polymarket settlement today,
+  so it is owed before the first Polymarket-side scorer, not sooner.
+
 - ~~Sweep-shrink tripwire~~ DONE 2026-07-11 (QA: last completed day vs
   prior-week peak, 0.5 threshold; reachability check is now lock-aware
   so the multi-hour poly sweep no longer false-alarms).

@@ -57,6 +57,38 @@ def test_gamma_market_info_settled_result_from_outcome_prices():
     assert gamma_market_info(closed).result == "yes"
 
 
+def test_a_market_the_venue_resolved_fifty_fifty_is_void_not_a_no():
+    # Measured 2026-11-27: 5 of the 500 most recently closed markets (cancelled
+    # esports matches). Until then `prices[0] > 0.5` filed each as a NO.
+    row = {**GAMMA_ROW, "closed": True, "outcomePrices": '["0.5", "0.5"]'}
+    assert gamma_market_info({**row, "umaResolutionStatus": "resolved"}).result == "void"
+    assert gamma_market_info(row).result == "void"
+    odd = {**GAMMA_ROW, "closed": True, "outcomePrices": '["0.7", "0.3"]'}
+    assert gamma_market_info({**odd, "umaResolutionStatus": "resolved"}).result == "void"
+
+
+def test_a_closed_market_not_yet_resolved_is_left_for_the_next_sweep():
+    odd = {**GAMMA_ROW, "closed": True, "outcomePrices": '["0.8", "0.2"]'}
+    assert gamma_market_info(odd).result == ""
+    assert gamma_market_info({**odd, "umaResolutionStatus": "proposed"}).result == ""
+    # ...and one side of a terminal pair alone is not a resolution.
+    half = {**GAMMA_ROW, "closed": True, "outcomePrices": '["1", "0.5"]'}
+    assert gamma_market_info(half).result == ""
+
+
+def test_terminal_prices_settle_whatever_the_resolution_flag_says():
+    for status in (None, "resolved", "proposed"):
+        row = {**GAMMA_ROW, "closed": True, "umaResolutionStatus": status}
+        assert gamma_market_info({**row, "outcomePrices": '["0.9995", "0.0005"]'}).result == "yes"
+        assert gamma_market_info({**row, "outcomePrices": ["0", "1"]}).result == "no"
+
+
+def test_an_open_market_or_a_malformed_price_list_has_no_result():
+    assert gamma_market_info({**GAMMA_ROW, "outcomePrices": '["1", "0"]'}).result == ""
+    for bad in ('["1"]', '["1", "0", "0"]', '["x", "0"]', None, ""):
+        assert gamma_market_info({**GAMMA_ROW, "closed": True, "outcomePrices": bad}).result == ""
+
+
 def test_poly_trade_yes_normalization():
     # BUY Yes @ 0.001 -> yes_price 0.001, aggressor toward yes
     r = poly_trade_row(TRADE_ROW)

@@ -54,11 +54,13 @@ September 2026 meeting?" with the same close:
 The second is an abandoned earlier listing (no trade after 05-11, zero
 liquidity from the first day the archive saw it) that the live one replaced
 two days later; the live one agrees with Kalshi. The same event carries
-duplicate "50+ bps" listings too (both NO). Why the abandoned one reads
-`yes` is not established -- the archive derives a Polymarket result from the
-final outcome price (`collector/venues/polymarket.py`), so it is either how
-the venue closed the dead listing or that derivation on a market that never
-resolved normally.
+duplicate "50+ bps" listings too (both NO). **The YES is the venue's own:**
+its public API returns the abandoned listing as `closed`, `outcomePrices
+["1", "0"]`, `umaResolutionStatus resolved`, `automaticallyResolved true`,
+`closedTime 2026-05-19` -- resolved four months before the meeting it asks
+about. The archive recorded it faithfully. (Checking that surfaced an
+unrelated defect in how the archive derives a Polymarket result, fixed the
+same pass: mistakes #253.)
 
 ## What this does and does not show
 
