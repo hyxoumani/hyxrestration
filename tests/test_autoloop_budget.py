@@ -123,6 +123,48 @@ def test_child_exit_code_passes_through(root: Path) -> None:
     assert bad.returncode == 3, bad.stderr
 
 
+BARE_PATH = "/usr/local/bin:/usr/bin:/bin"
+
+
+def _run_bare(root: Path, home: Path) -> subprocess.CompletedProcess:
+    """The launcher as the lingering user manager starts it before any login:
+    systemd's default PATH, no ~/.local/bin on it."""
+    env = {
+        "PATH": BARE_PATH,
+        "HOME": str(home),
+        "AUTOLOOP_ROOT": str(root),
+        "FAKE_OUT": str(root / "fake.out"),
+        "FAKE_MODE": "exit",
+        "FAKE_RC": "0",
+    }
+    assert shutil.which("claude", path=BARE_PATH) is None, "vacuous: claude is on the bare PATH"
+    return subprocess.run([str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
+
+
+def test_launcher_finds_claude_when_the_manager_path_lacks_local_bin(root: Path) -> None:
+    """Measured 2026-11-28: boot 18:58Z, first login 20:54Z, and the 20:15Z run
+    between them exited 127 on `timeout: failed to run command 'claude'` --
+    the user manager's PATH gains ~/.local/bin only when a login session
+    imports it (mistakes #254). The launcher falls back to the installer's
+    location."""
+    home = root / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    shutil.copy(root / "bin" / "claude", home / ".local" / "bin" / "claude")
+    proc = _run_bare(root, home)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert _fake_out(root)["deadline"].isdigit(), "the fallback binary must be the one that ran"
+
+
+def test_launcher_names_a_missing_claude_itself(root: Path) -> None:
+    home = root / "home"
+    home.mkdir()
+    proc = _run_bare(root, home)
+    assert proc.returncode == 127, (proc.stdout, proc.stderr)
+    assert "[autoloop] no claude executable" in proc.stdout
+    assert str(home / ".local" / "bin" / "claude") in proc.stdout
+    assert not (root / "fake.out").exists()
+
+
 def test_usage_limit_refusal_is_filed_as_a_skip_not_a_crash(root: Path) -> None:
     """Over the account's usage limit, `claude -p` prints one line and exits 1
     -- the status of any crash. Both 2026-10-24 runs reached the digest's

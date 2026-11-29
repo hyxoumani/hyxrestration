@@ -5678,6 +5678,30 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+254. **2026-11-28 20:15Z -- the first autoloop run after a reboot could not
+    find `claude`** (class: an environment a unit inherits from a session
+    that may not exist yet). `scripts/autoloop.sh` called `claude` by bare
+    name, and the lingering user manager's PATH carries `~/.local/bin`
+    only once a login session has imported its environment into it. The
+    host was powered off 11-28 06:05:31Z (logind: `The system will power
+    off now!` -- deliberate and clean, the stream's final drain ran) and
+    booted 18:58:51Z with nobody logged in;
+    the 20:15Z timer fired into systemd's default PATH and `timeout`
+    printed `failed to run command 'claude': No such file or directory`,
+    exit 127; the first login was 20:54:24Z and the 02:15Z run found it.
+    No earlier boot shows the line -- on each the user logged in before
+    the next 6 h slot, which is the only reason this was the first.
+    **Cost: one pass of six hours, on the day of a 12 h 53 min host
+    poweroff, when the pass was the reader of the recovery.** Fixed: the
+    launcher resolves the binary itself (PATH, then
+    `$HOME/.local/bin/claude`) and names a missing one in its own line.
+    2 tests run the real script under systemd's default PATH with a
+    throwaway HOME; both red against the old launcher. **Rule: a unit
+    that must run unattended after a boot names every executable outside
+    `/usr/bin` by a path it resolves itself -- "it works now" from a shell,
+    or from a manager a login has already touched, proves nothing about
+    the manager a reboot starts.**
+
 253. **2026-11-27 21:40Z -- a Polymarket market the venue resolved 50/50 was
     archived as a NO** (class: a two-valued reading of a three-valued
     fact -- the else-arm of a threshold swallowing the case nobody

@@ -71,6 +71,22 @@ main() {
   git pull --ff-only --quiet origin main \
     || echo "[autoloop] origin/main did not fast-forward (diverged or unreachable); main left as it is -- the pass reconciles, the launcher never rewrites local commits"
 
+  # The user manager's PATH is not a login shell's. After a reboot the
+  # lingering manager starts with systemd's default PATH, and ~/.local/bin
+  # arrives only when the first login session imports its environment: on
+  # 2026-11-28 the box booted 18:58Z, the user logged in 20:54Z, and the
+  # 20:15Z run between them died `timeout: failed to run command 'claude'`,
+  # exit 127 (mistakes #254). So the launcher resolves the binary itself --
+  # PATH first, then where the installer puts it -- and names what it could
+  # not find rather than leaving the sentence to `timeout`.
+  local claude_bin
+  claude_bin=$(command -v claude || true)
+  [ -n "$claude_bin" ] || claude_bin="${HOME}/.local/bin/claude"
+  if [ ! -x "$claude_bin" ]; then
+    echo "[autoloop] no claude executable: not on PATH (${PATH}) and not at ${claude_bin} -- exit 127"
+    return 127
+  fi
+
   # 170 min + 5 min TERM->KILL grace = 175 min < the unit's 3h
   # (tests/test_autoloop_budget.py pins the sum against the unit file).
   BUDGET_S="${AUTOLOOP_BUDGET_S:-10200}"
@@ -85,7 +101,7 @@ main() {
   : > "$capture"
   local rc=0
   timeout --signal=TERM --kill-after="$GRACE_S" "$BUDGET_S" \
-    claude -p "$(cat scripts/autoloop-prompt.md)" \
+    "$claude_bin" -p "$(cat scripts/autoloop-prompt.md)" \
     --dangerously-skip-permissions \
     --max-turns 120 2>&1 | tee "$capture" || rc=$?
 
