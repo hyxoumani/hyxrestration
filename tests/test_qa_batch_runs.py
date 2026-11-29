@@ -388,6 +388,59 @@ def test_a_catch_up_breach_is_loud_on_the_day_it_first_appears(capsys):
     assert "FAIL" in out and "14.64h" in out and "catch-up" in out
 
 
+def _missed_slot_runs():
+    """The Kalshi sweep around the 11-28 poweroff, from the journal: on its
+    slot 11-27, the box off at the 11-28 06:10Z slot, the catch-up at boot."""
+    return {
+        "hyxlab-sweep.timer": [
+            _sweep(datetime(2026, 11, 27, 15, 48, tzinfo=UTC), 9.65),
+            _sweep(datetime(2026, 11, 29, 8, 5, tzinfo=UTC), 13.11),
+        ]
+    }
+
+
+def test_a_breach_after_a_missed_slot_is_a_catch_up_not_a_stale_budget(capsys):
+    """mistakes #256: no run failed, so `_catch_up_abort` had nothing to point
+    at, and a 36.8 h backlog read as a constant gone stale for a week."""
+    now = datetime(2026, 11, 29, 10, 0, tzinfo=UTC)
+    assert _run(_missed_slot_runs(), now=now)[0] == {"batch units within measured run budget"}
+    out = capsys.readouterr().out
+    assert "catch-up after a missed slot: started 36.8h after the prior run's start" in out
+    assert "(11-27 06:09Z) against a 24h cadence" in out
+
+    assert not _run(_missed_slot_runs(), now=now)[0]  # reported once, then a WATCH
+    out = capsys.readouterr().out
+    assert "WATCH" in out and "13.11h" in out and "already reported" in out
+
+
+def test_a_breach_on_its_own_slot_is_still_a_stale_budget(capsys):
+    """The control: the same wall one cadence after the prior start never decays."""
+    runs = {
+        "hyxlab-sweep.timer": [
+            _sweep(datetime(2026, 11, 27, 15, 48, tzinfo=UTC), 9.65),
+            _sweep(datetime(2026, 11, 28, 19, 16, tzinfo=UTC), 13.11),  # started 06:09Z
+        ]
+    }
+    now = datetime(2026, 11, 29, 10, 0, tzinfo=UTC)
+    assert _run(runs, now=now)[0] == {"batch units within measured run budget"}
+    assert _run(runs, now=now)[0] == {"batch units within measured run budget"}
+    assert "catch-up" not in capsys.readouterr().out
+
+
+def test_the_missed_slot_gap_is_start_to_start_and_needs_a_predecessor():
+    runs = _missed_slot_runs()["hyxlab-sweep.timer"]
+    assert qa._catch_up_missed_slot(runs[1], runs) is runs[0]
+    assert qa._catch_up_missed_slot(runs[1], runs[1:]) is None  # nothing visible before it
+    # A hand restart 40 min after an abort starts 26.8 h after the abort did: on schedule.
+    abort = BatchRun(
+        "hyxlab-sweep.timer", datetime(2026, 11, 26, 8, 16, tzinfo=UTC), 2.11, ok=False
+    )
+    rerun = _sweep(datetime(2026, 11, 26, 18, 28, tzinfo=UTC), 9.53)
+    prior = _sweep(datetime(2026, 11, 25, 17, 27, tzinfo=UTC), 11.29)
+    assert qa._catch_up_missed_slot(abort, [prior, abort]) is None
+    assert qa._catch_up_missed_slot(rerun, [prior, abort, rerun]) is None
+
+
 def test_a_stale_budget_breach_never_decays(capsys):
     """The discrimination control: only the certified-not-stale half decays.
 

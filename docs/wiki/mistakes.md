@@ -5678,6 +5678,39 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+256. **2026-11-29 15:09Z -- a sweep that ran long because the host was off
+    at its slot was filed as a stale budget for a week** (class: a
+    certification written for one cause of a backlog, where the backlog
+    has two). `batch units within measured run budget` excuses a breach
+    as a catch-up only when the run before it ABORTED
+    (`_catch_up_abort`); its own docstring says why the excuse exists --
+    a one-off backlog is not evidence about the constant, and "a
+    permanent FAIL would be a week of red with nothing to do about it".
+    A host that is off at the timer leaves the same backlog and no
+    failed run: `Persistent=` fires the slot at boot and the run walks
+    everything that closed since the last one. Read from the Kalshi
+    sweep's own done lines: on-slot days 11-25..11-27 walked
+    52,619-63,713 ladder markets in 391-479 min; the run started 11-23
+    17:40Z, 59.5 h after the one before it, walked 86,558 in 686 min
+    (15.51 h wall against 12.5), and the run started 11-28 18:58Z after
+    the 12 h 53 min poweroff, 36.8 h on, walked 72,587 in 551 min
+    (13.11 h) -- 0.45-0.48 s a market on every one of those days. Both
+    printed as bare breaches, the first on six consecutive QA runs.
+    **Cost: a standing red line that said "re-measure the constant" about
+    a constant that was right, on the days the real failures needed the
+    room.** Fixed: `_catch_up_missed_slot` certifies a breach whose start
+    is 30 h or more after the prior run's START (1.25 x the daily
+    cadence; the widest on-schedule start-to-start in the window is
+    26.8 h); like the abort class it FAILS once, named, then decays to a
+    WATCH. No predecessor in the read, no certificate. Replayed on the
+    journal: both Kalshi breaches certified with their gaps, the poly
+    11-29 run still certified by its abort, the poly 11-22 8.05 h run
+    still a stale budget. 3 tests, the certificate red against a diffed
+    mutant. **Rule: an excuse keyed on an EVENT (a failed run) misses the
+    same condition arriving without the event; key it on the quantity
+    the event was standing in for -- here, how much calendar the run
+    had to cover.**
+
 255. **2026-11-29 10:36Z -- QA read a sweep the poweroff cut as a collapse
     of the Polymarket universe** (class: a detector that takes "old
     enough" for "finished"). `poly swept universe not shrinking` groups

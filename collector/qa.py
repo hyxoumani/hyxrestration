@@ -5312,12 +5312,62 @@ def _catch_up_abort(run: BatchRun, siblings: list[BatchRun]) -> BatchRun | None:
     return None if last.ok else last
 
 
+#: Hours between consecutive run STARTS of a budgeted unit: all three timers
+#: are daily (`tests/test_systemd_units.py` reads the specs).
+BATCH_RUN_CADENCE_H = 24.0
+#: A run starting this long after the run before it STARTED carries a missed
+#: slot's work. 30 h, a quarter-day past the cadence: the widest on-schedule
+#: start-to-start over 11-20..11-29 is 26.8 h (a hand restart 40 min after an
+#: abort), and the two missed-slot runs measured 36.8 h and 59.5 h.
+BATCH_CATCH_UP_MIN_GAP_H = 1.25 * BATCH_RUN_CADENCE_H
+
+
+def _catch_up_missed_slot(run: BatchRun, siblings: list[BatchRun]) -> BatchRun | None:
+    """The run before a breach, when a slot between the two never ran.
+
+    The abort is one way a run inherits a backlog; a host that was OFF at the
+    slot is the other, and it leaves no failed run to point at -- the timer's
+    `Persistent=` fires the missed slot at boot and the run walks every market
+    that closed since the last one. Measured on the Kalshi sweep (mistakes
+    #256): on-slot days 11-25..11-27 walked 52,619-63,713 ladder markets in
+    391-479 min; the run started 11-23 17:40Z, 59.5 h after the one before
+    it, walked 86,558 in 686 min (15.51 h wall), and the one started 11-28
+    18:58Z after the 12 h 53 min poweroff, 36.8 h on, walked 72,587 in 551 min
+    (13.11 h) -- at the same 0.45-0.48 s a market every day. The budget is a
+    claim about one day's work, so these two say nothing about it, exactly as
+    a run after an abort does not; both sat in the lookback as `stale budget`
+    FAILs for a week each.
+
+    Start to START, because the work is what closed since the prior run began
+    walking. A run with no visible predecessor is not certified.
+    """
+    prior = [r for r in siblings if r.end <= run.start]
+    if not prior:
+        return None
+    last = max(prior, key=lambda r: r.end)
+    gap_h = (run.start - last.start).total_seconds() / 3600.0
+    return last if gap_h >= BATCH_CATCH_UP_MIN_GAP_H else None
+
+
+def _catch_up_witness(run: BatchRun, siblings: list[BatchRun]) -> BatchRun | None:
+    """The run that certifies a breach as a backlog: an abort, else a missed slot."""
+    return _catch_up_abort(run, siblings) or _catch_up_missed_slot(run, siblings)
+
+
 def _catch_up_clause(run: BatchRun, siblings: list[BatchRun]) -> str:
-    """`_catch_up_abort` as the sentence printed beside the breach."""
+    """`_catch_up_witness` as the sentence printed beside the breach."""
     last = _catch_up_abort(run, siblings)
+    if last is not None:
+        return f" — catch-up after the {last.end:%m-%d %H:%M}Z abort, not a stale budget"
+    last = _catch_up_missed_slot(run, siblings)
     if last is None:
         return ""
-    return f" — catch-up after the {last.end:%m-%d %H:%M}Z abort, not a stale budget"
+    gap_h = (run.start - last.start).total_seconds() / 3600.0
+    return (
+        f" — catch-up after a missed slot: started {gap_h:.1f}h after the prior run's start"
+        f" ({last.start:%m-%d %H:%M}Z) against a {BATCH_RUN_CADENCE_H:g}h cadence,"
+        " not a stale budget"
+    )
 
 
 def qa_batch_run_budget(
@@ -5338,7 +5388,9 @@ def qa_batch_run_budget(
       budget breach   -> the CONSTANT is stale. FAIL: it is repairable, either
                          by re-measuring or by making the unit faster, and it
                          must keep failing until someone does one of them.
-      catch-up breach -> a breach whose prior run ABORTED. FAIL on a NEW run,
+      catch-up breach -> a breach whose prior run ABORTED, or that started
+                         a missed slot late (`_catch_up_missed_slot`: the
+                         host was off at the timer). FAIL on a NEW run,
                          WATCH on one already reported: `_catch_up_abort` has
                          already certified the constant is NOT stale, so
                          neither of those repairs applies and a permanent FAIL
@@ -5400,7 +5452,7 @@ def qa_batch_run_budget(
     state = _load_state()
     entry = state.setdefault("batch-run-budget", {})
     reported = set(entry.get("reported") or [])
-    catch_up = {id(r): a for r in over if (a := _catch_up_abort(r, siblings[r.unit])) is not None}
+    catch_up = {id(r): a for r in over if (a := _catch_up_witness(r, siblings[r.unit])) is not None}
     # An abort always ENDS before the catch-up it certifies, so it leaves the
     # lookback first: 09-17 10:00Z read the 09-11 catch-up without the 09-10
     # 07:45Z abort and failed it as a stale budget. A catch-up key is minted

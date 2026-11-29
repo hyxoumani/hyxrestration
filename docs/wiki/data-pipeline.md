@@ -1267,6 +1267,15 @@ as unreadable; neither is a zero. First live read 2026-10-28 08:50Z:
   sweep starts 06:10Z and the fade window opens 23:00Z, leaving 16.83h;
   the catch-up run used 14.64h of it, so a deeper abort on a heavier day
   could push a catch-up run into the live window.
+- **So does a slot the host was off for.** No run fails, `Persistent=`
+  fires the slot at boot, and the run walks everything closed since the
+  last one: the Kalshi sweep started 11-23 17:40Z (59.5 h after the prior
+  start) ran 15.51 h over 86,558 ladder markets and the one started
+  11-28 18:58Z (36.8 h) ran 13.11 h over 72,587, against 52.6-63.7k and
+  9.6-11.3 h on its slot, at an unchanged 0.45-0.48 s a market. Since
+  2026-11-29 QA certifies a breach that started 30 h or more after the
+  prior run's start as `catch-up after a missed slot` -- FAIL once,
+  WATCH after, the abort class's rule (mistakes #256).
 - **A healthy sweep's wall is the venue's OPEN-MARKET COUNT, not drift
   (measured 2026-10-15 over 14 healthy runs 09-27..10-14):**
   `wall_min = 97 + 8.4 x (markets / 1000)`, r = 0.89, residual sd 23
