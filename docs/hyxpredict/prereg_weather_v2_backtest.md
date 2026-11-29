@@ -128,4 +128,115 @@ last week's until 03:30Z.)
 
 ## Results (appended after the run -- do not edit above this line)
 
-_Not run yet._
+**Run 2026-11-29 02:23:55Z, once.** Repo `e80dc6f`: `strategies/`, the
+simulator engine and the fee model are byte-identical to `734260c`; the
+commits between are Addendum 1's plumbing (`simulator/run_backtest.py`
+and the scope arguments on `hyxlab/store.py`'s forecast and candle
+loads), the pair report, tests, the Polymarket result derivation and
+the autoloop launcher. Slot:
+`/home/devs/hyx-backups/hyxlab.Sat.duckdb`, mtime 2026-11-28 03:30:01Z --
+the first taken after 11-27 09:04Z. Command, as registered in Addendum 1:
+
+    .venv/bin/python -m simulator.run_backtest \
+      --db /home/devs/hyx-backups/hyxlab.Sat.duckdb \
+      --forecast-since 2026-07-06T19:36:00 \
+      --target-from 2026-07-08 --target-to 2026-11-25
+
+41 s wall, 3.0 s hold on the slot, nothing live attached.
+
+**Validity gate: PASSED.** Day-ahead MAE 1.16-1.96 F (inside [1.0, 5.0])
+and exact-match 15-31% (under 60%) at all five stations, n = 141 each.
+
+**Primary: FAIL.** 3,116 settled fills, cost $19,730.40, payout
+$17,720.00, fees $599.32: settled net PnL **-$2,609.72, ROI -13.2%**
+(threshold for FAIL: ROI <= 0). Unlike v1, fees do not decide the sign:
+gross of fees the run is -$2,010.40 (-10.2%).
+
+**Robustness (moot under a FAIL, reported as registered):** R1 0 of 5
+cities positive (ROI -10.2% MIA .. -16.3% CHI); R3 both halves negative
+(-15.1% through 09-16, -11.3% after). R2 has no positive PnL to apportion.
+
+**One count differs from the registration:** 4,170 markets with usable
+candles against the 4,164 counted on the 11-27 slot (6 more markets'
+candles landed in the day between); 60 settled markets had none and
+could not fill. Markets (4,230), settled (4,230) and forecast rows
+(1,342,859) match the rehearsal.
+
+**Reading, per binding clause 2:** the gaussian-around-the-public-
+forecast thesis is killed on both forecast sources (MEX MOS in v1, the
+live NWS gridpoint here). Strategy-queue item 3 closes; no per-city
+variant is permitted. The model is centred on a forecast with MAE under
+2 F and still loses 10% before fees buying what it calls a 5-cent edge:
+the brackets price something the fixed-sigma gaussian does not. What
+that is was not examined and is not a licence to re-fit on this window.
+WeatherNWS family: 2 trials, 2 FAIL.
+
+Runner output, verbatim:
+
+```
+[backtest] attach_wait: on hyxlab.Sat.duckdb 1 attaches, 0 contended, worst attach 0.2s of 0.2s elapsed, worst sleep 0.0s (0.0000 of it), 0.0s slept in total + 0.2s opening, 0 exhausted; held 1 for 3.0s in total, worst 3.0s, 0 unmeasured
+[backtest] scope: target dates 2026-07-08..2026-11-25, forecasts fetched since 2026-07-06 19:36:00 | 4230 markets, 4230 settled, 4170 with usable candles, 1342859 forecast rows
+== forecast diagnostic (day-ahead forecast vs climate report) ==
+{
+  "NYC": {
+    "n": 141,
+    "mae": 1.8368794326241136,
+    "bias": 0.7021276595744681,
+    "exact_match": 0.14893617021276595
+  },
+  "CHI": {
+    "n": 141,
+    "mae": 1.7375886524822695,
+    "bias": -0.7446808510638298,
+    "exact_match": 0.19148936170212766
+  },
+  "MIA": {
+    "n": 141,
+    "mae": 1.1560283687943262,
+    "bias": 0.23404255319148937,
+    "exact_match": 0.3120567375886525
+  },
+  "AUS": {
+    "n": 141,
+    "mae": 1.9645390070921986,
+    "bias": -0.3900709219858156,
+    "exact_match": 0.22695035460992907
+  },
+  "DEN": {
+    "n": 141,
+    "mae": 1.6950354609929077,
+    "bias": -0.24822695035460993,
+    "exact_match": 0.20567375886524822
+  }
+}
+
+== replaying 160194 candle-snapshots over 4230 markets, 1342859 forecasts ==
+{
+  "weather_nws": {
+    "n_fills": 3116,
+    "fees": 599.3199999999978,
+    "cost": 19730.400000000103,
+    "settled_payout": 17720.0,
+    "settled_net_pnl": -2609.720000000018,
+    "settled_cost": 19730.400000000103,
+    "open_cost": 0.0
+  },
+  "_portfolio": {
+    "final_equity": -2609.7200000000194,
+    "cash": -2609.7200000000194,
+    "max_drawdown": 2650.710000000016,
+    "n_fills": 3116.0
+  }
+}
+
+== weather_nws settled PnL by city ==
+  KXHIGHAUS    fills=  647 cost=$  3668.40 fees=$  119.00 pnl=$  -447.40 roi=-12.2%
+  KXHIGHCHI    fills=  627 cost=$  4438.40 fees=$  123.87 pnl=$  -722.27 roi=-16.3%
+  KXHIGHDEN    fills=  618 cost=$  4278.20 fees=$  120.23 pnl=$  -638.43 roi=-14.9%
+  KXHIGHMIA    fills=  642 cost=$  3567.80 fees=$  117.15 pnl=$  -364.95 roi=-10.2%
+  KXHIGHNY     fills=  582 cost=$  3777.60 fees=$  119.07 pnl=$  -436.67 roi=-11.6%
+
+== weather_nws settled PnL by half of the target window ==
+  ..2026-09-16 fills= 1495 cost=$  9990.00 fees=$  299.72 pnl=$ -1509.72 roi=-15.1%
+  2026-09-17.. fills= 1621 cost=$  9740.40 fees=$  299.60 pnl=$ -1100.00 roi=-11.3%
+```

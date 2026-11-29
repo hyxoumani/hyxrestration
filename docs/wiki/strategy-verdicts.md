@@ -15,6 +15,13 @@ strategies stay in the repo as records.
   **fees decide the sign**. Post crossed-candle gate: −$425 (worse).
   Smoke-test peek (+23% NYC, 10 days) was disclosed and proved to be
   noise — pre-registration did its job.
+- **WeatherNWS v2** (2026-11-29, `docs/hyxpredict/prereg_weather_v2_backtest.md`):
+  v1's fixed parameters on the live NWS gridpoint forecast, 4,230
+  settled `KXHIGH*` markets 07-08..11-25. Validity gate passed (MAE
+  1.16-1.96 F). FAIL — ROI **−13.2%** on $19.7K/3,116 fills (−$2,610),
+  0/5 cities and 0/2 halves positive, **−10.2% before fees**. The
+  gaussian-around-the-public-forecast thesis is dead on both sources;
+  no per-city variant permitted (clause 2). Family: 2 trials, 2 FAIL.
 
 - **FavoriteLongshot v1** (2026-07-11,
   `docs/hyxpredict/prereg_favlong_backtest.md`): buy the favorite side
@@ -673,7 +680,7 @@ structure — see [venues](venues.md)).
    ICSA 16 of 26 (5 of 5 since 10-15), CCSA 5 of 26, no loss since the
    sets began; reads open ~2027-01-27 and ~2027-04-14. After the US
    fall-back the decision window is 12:30-12:40Z (11:25-11:35Z in EDT).
-3. **WeatherNWS v2** — per-city bias/sigma, purged walk-forward (naive
+3. ~~**WeatherNWS v2**~~ **CLOSED 2026-11-29: registered run FAIL, ROI −13.2% (see Verdicts above); no variant permitted.** Was: per-city bias/sigma, purged walk-forward (naive
    splits leak adjacent-day regimes). New registration, not a rescue.
    Data note (2026-11-27, mistakes #251): the observed highs it would be
    fit on had no writer from 07-06 to 11-27; `hyxlab-signals` now pulls
@@ -693,7 +700,7 @@ structure — see [venues](venues.md)).
    changed since v1 is the forecast SOURCE. Whether the brackets
    already price that forecast is the open question and needs a
    registration; this probe is prior data contact to disclose in one.
-   **REGISTERED 2026-11-27, not yet run:**
+   **REGISTERED 2026-11-27, RUN 2026-11-29 02:24Z = FAIL:**
    `docs/hyxpredict/prereg_weather_v2_backtest.md` -- v1's strategy and
    parameters unchanged, gridpoint forecasts only (`fetched_at >=
    2026-07-06 19:36Z`), 4,230 settled markets with target dates
