@@ -1728,6 +1728,15 @@ as unreadable; neither is a zero. First live read 2026-10-28 08:50Z:
   `endDate` keeps them in the 7-day closed enumeration window, and the
   API was still returning 500s at the done line. The 63 pre-boundary
   errors were open-segment markets, re-fetched tomorrow by construction.
+  A second one-shot of the same shape, 2026-11-29:
+  `collector.poly_result_repair` re-derives archived settlements from the
+  venue (mistakes #253). Dry run by default; `--out FILE` keeps the
+  change list and `--apply FILE --commit` writes it without asking the
+  venue again. It asks Gamma for `condition_ids` 75 at a time with
+  `closed=true`, compares `gamma_result` of each row with the archive and
+  writes only rows that still carry the result it read
+  (`Store.poly_rewrite_results`). First run: 884 `no` -> `void` of
+  194,647 rows, nothing else.
 - **The poly sweep's `~N min left` prints two named estimates**
   (2026-10-17, `collector.poly_sweep.eta_minutes`; first production line
   at the 10-18 04:15Z run): `~404 min left (mean rate; ~330 at the last
@@ -1780,15 +1789,6 @@ as unreadable; neither is a zero. First live read 2026-10-28 08:50Z:
   the same `hyxlab.duckdb`), with flat content per leg and the
   collector's `wait_s` on that file rising in the same minutes -- lock
   contention, not drift; ~12-15 min per poly run, bounded by the leg.
-  A second one-shot of the same shape, 2026-11-29:
-  `collector.poly_result_repair` re-derives archived settlements from the
-  venue (mistakes #253). Dry run by default; `--out FILE` keeps the
-  change list and `--apply FILE --commit` writes it without asking the
-  venue again. It asks Gamma for `condition_ids` 75 at a time with
-  `closed=true`, compares `gamma_result` of each row with the archive and
-  writes only rows that still carry the result it read
-  (`Store.poly_rewrite_results`). First run: 884 `no` -> `void` of
-  194,647 rows, nothing else.
 
   **What those markets are (measured 2026-11-10, mistakes #173):** over
   closes 10-01..10-07 each hourly crypto ladder lists 4.3-6.8k markets a
