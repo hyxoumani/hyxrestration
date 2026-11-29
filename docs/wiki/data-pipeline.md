@@ -370,7 +370,12 @@ calling a FAIL "the channel was dark".
   in-flight walk. 0.75 because the enumeration series is flat
   (16,391-16,952 over the nine runs to 2026-08-22, a 3.4% band), so the
   check now catches a quarter of the universe going missing rather than
-  only a halving.
+  only a halving. A settled group is not a finished run: since
+  2026-11-29 a group stamped inside a run the unit ABORTED (read from
+  the poly sweep's journal by `qa.poly_cut_runs`, before the archive
+  hold) is left out of both sides and named on the line -- the 11-28
+  run, cut by a poweroff at 2,400 of 19,359 markets, had printed as a
+  collapse to 12% (mistakes #255).
 - **Provenance**: every signal row carries when it became knowable
   (forecast runtime, vintage release, poll time). The no-lookahead
   boundary is enforced by this column, not convention.

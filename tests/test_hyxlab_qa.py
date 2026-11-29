@@ -652,6 +652,72 @@ def test_poly_universe_quarter_drop_trips(tmp_path):
     assert "poly swept universe not shrinking" in failed
 
 
+def _cut(hours_ago_start, wall_h):
+    """An aborted poly sweep run as the journal reader hands it over."""
+    start = (NOW - timedelta(hours=hours_ago_start)).replace(tzinfo=UTC)
+    return qa.BatchRun(qa.POLY_SWEEP_TIMER, start + timedelta(hours=wall_h), wall_h, ok=False)
+
+
+def test_cut_sweep_is_not_read_as_a_collapse(tmp_path, capsys):
+    """mistakes #255: the 11-28 run was TERMed by a poweroff 1h50m in with
+    2,400 of 19,359 markets flushed, and QA printed `last completed sweep ...
+    enumerated 2400`. A group stamped inside an aborted run is left out and
+    named; the verdict is on the newest run that finished."""
+    db = tmp_path / "a.duckdb"
+    store = Store(db)
+    _poly_runs(store, {72: 700, 48: 720, 24: 90})
+    store.close()
+    qa._failures.clear()
+    qa.qa_archive(26.0, path=str(db), poly_cut=[_cut(24.02, 1.84)])
+    failed, out = set(qa._failures), capsys.readouterr().out
+    qa._failures.clear()
+    assert "poly swept universe not shrinking" not in failed
+    assert "1 cut run(s) left out" in out and "90 markets, unit aborted 1.84h in" in out
+    assert "enumerated 720 markets vs prior-10d peak 700" in out
+
+
+def test_a_cut_run_excuses_only_its_own_group(tmp_path):
+    """The abort is matched by instant: a COMPLETED run that collapsed still
+    trips with an unrelated abort in the window, and a cut group never serves
+    as the peak a healthy run is measured against."""
+    db = tmp_path / "a.duckdb"
+    store = Store(db)
+    _poly_runs(store, {72: 700, 48: 720, 24: 90})
+    store.close()
+    qa._failures.clear()
+    qa.qa_archive(26.0, path=str(db), poly_cut=[_cut(48.02, 1.84)])
+    failed = set(qa._failures)
+    qa._failures.clear()
+    assert "poly swept universe not shrinking" in failed
+
+
+def test_poly_cut_runs_keeps_only_the_aborted(monkeypatch):
+    """The journal half: one finished run and one failed one in the poly
+    sweep's own journal, and only that unit's journal is read."""
+    asked = []
+
+    def journal(unit, since, until):
+        asked.append(unit)
+        return (
+            "2026-11-27T04:15:00+00:00 h systemd[1]: Starting hyxlab polymarket daily archival sweep...\n"
+            "2026-11-27T12:00:00+00:00 h systemd[1]: hyxlab-poly-sweep.service: Consumed 50min CPU time"
+            " over 7h 45min wall clock time, 6G memory peak.\n"
+            "2026-11-28T04:15:00+00:00 h systemd[1]: Starting hyxlab polymarket daily archival sweep...\n"
+            "2026-11-28T06:05:32+00:00 h systemd[1]: hyxlab-poly-sweep.service: Failed with result 'signal'.\n"
+            "2026-11-28T06:05:32+00:00 h systemd[1]: hyxlab-poly-sweep.service: Consumed 8min 32.949s CPU time"
+            " over 1h 50min 32.120s wall clock time, 6G memory peak.\n"
+        )
+
+    monkeypatch.setattr(qa, "_journal", journal)
+    cut = qa.poly_cut_runs(now=datetime(2026, 11, 29, 10, 0, tzinfo=UTC))
+    assert asked == ["hyxlab-poly-sweep.service"]
+    assert [(r.end.strftime("%m-%d %H:%M"), round(r.wall_h, 2)) for r in cut] == [
+        ("11-28 06:05", 1.84)
+    ]
+    # systemd's wall is 0.1 s short of the journal's own start line: the slack's reason
+    assert abs(cut[0].start - datetime(2026, 11, 28, 4, 15, tzinfo=UTC)) < timedelta(seconds=1)
+
+
 def test_in_flight_sweep_is_not_read_as_a_collapse(tmp_path):
     """The walk takes up to ~15h, so at QA time the newest run is still
     enumerating. Reading its partial count as 'yesterday' is a false red —

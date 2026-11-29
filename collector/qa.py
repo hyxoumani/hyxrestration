@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -2835,10 +2836,38 @@ def _check_breadth_truncation(conn, now: datetime) -> None:
     )
 
 
-def qa_archive(hours: float, path: str = ARCHIVE) -> int | None:
+#: Slack before an aborted run's journal start inside which a stats group
+#: still belongs to it: the group's `ts` is the walk's own start stamp and the
+#: journal start is `end - wall` from systemd's accounting, seconds apart.
+POLY_CUT_START_SLACK = timedelta(minutes=5)
+
+
+def _split_cut_runs(
+    runs: list[tuple], cut_runs: Sequence[BatchRun]
+) -> tuple[list[tuple], list[tuple]]:
+    """`(runs kept, [(ts, count, aborted run)])`: stats groups stamped inside an aborted run."""
+    kept, cut = [], []
+    for ts, n in runs:
+        at = ts.replace(tzinfo=UTC)
+        hit = next(
+            (r for r in cut_runs if r.start - POLY_CUT_START_SLACK <= at <= r.end),
+            None,
+        )
+        if hit is None:
+            kept.append((ts, n))
+        else:
+            cut.append((ts, n, hit))
+    return kept, cut
+
+
+def qa_archive(hours: float, path: str = ARCHIVE, poly_cut: Sequence[BatchRun] = ()) -> int | None:
     """Returns the econ pull's age in days (see `qa_econ_pull_live`), or
     None when the archive was unreachable or has never been pulled — the
-    witness `qa_signals_fetch` needs, and None means "cannot decide"."""
+    witness `qa_signals_fetch` needs, and None means "cannot decide".
+
+    `poly_cut` is the poly sweep's ABORTED runs (`poly_cut_runs`), read from
+    the journal by the caller BEFORE the hold: the universe tripwire leaves
+    their partial stats groups out (mistakes #255)."""
     global _archive_source_errors
     _archive_source_errors = None
     with _held_ro(path) as conn:
@@ -2848,7 +2877,7 @@ def qa_archive(hours: float, path: str = ARCHIVE) -> int | None:
         # The checks are a separate function for the hold's sake -- see
         # `qa_stream`. This is the collector's own file: the hold here is
         # measured in dropped capture cycles.
-        pull_age_d = _archive_checks(conn, hours, now)
+        pull_age_d = _archive_checks(conn, hours, now, poly_cut)
     _record_ok("archive", now)  # after the release, as above
     # Outside the `with`, so the file is released before the caller resumes --
     # and so the emitter stands on this return's path where
@@ -2857,7 +2886,9 @@ def qa_archive(hours: float, path: str = ARCHIVE) -> int | None:
     return pull_age_d
 
 
-def _archive_checks(conn, hours: float, now: datetime) -> int | None:
+def _archive_checks(
+    conn, hours: float, now: datetime, poly_cut: Sequence[BatchRun] = ()
+) -> int | None:
     _check_freshness(
         conn, "collector fresh (snapshots < 20 min old)", "snapshots", "ts", now, "snapshots"
     )
@@ -3134,6 +3165,29 @@ def _archive_checks(conn, hours: float, now: datetime) -> int | None:
         # and minimum 9 settled runs at every one of 721 hourly steps — it was
         # never once below the 2 this guard needs — and the widest gap between
         # consecutive run starts across all 64 runs is 26.4h.
+        #
+        # A SETTLED GROUP IS NOT A COMPLETED RUN (mistakes #255). The stats
+        # rows land in the walk's mid-series flushes, so a run the unit did
+        # not finish leaves a group as large as it got: the 11-28 04:15Z run,
+        # TERMed by a poweroff 1h50m in, is 2,400 markets of an enumeration
+        # of 19,359, and the 11-29 QA printed it as `last completed sweep ...
+        # enumerated 2400` -- a collapse to 12% the venue never had. The
+        # archive has no completion marker; the journal does (the unit's
+        # failure result), so the caller hands the aborted runs in and a
+        # group stamped inside one votes on neither side of the ratio. Every
+        # run aborting empties `runs` and lands in the escalating branch
+        # below, so leaving them out cannot silence a sweep that never ends.
+        runs, cut = _split_cut_runs(runs, poly_cut)
+        cut_clause = (
+            f"; {len(cut)} cut run(s) left out, a partial walk is not an enumeration ("
+            + ", ".join(
+                f"{ts:%m-%d %H:%MZ} {n} markets, unit aborted {r.wall_h:.2f}h in"
+                for ts, n, r in cut
+            )
+            + ")"
+            if cut
+            else ""
+        )
         prior = max((c for _, c in runs[1:]), default=0)
         if len(runs) >= 2 and prior > POLY_UNIVERSE_MIN_PRIOR:
             last_ts, last = runs[0]
@@ -3141,7 +3195,7 @@ def _archive_checks(conn, hours: float, now: datetime) -> int | None:
                 "poly swept universe not shrinking",
                 last >= 0.75 * prior,
                 f"last completed sweep {last_ts:%Y-%m-%d %H:%MZ} enumerated {last}"
-                f" markets vs prior-10d peak {prior}",
+                f" markets vs prior-10d peak {prior}{cut_clause}",
             )
             _record_ok(_POLY_UNIVERSE_SECTION, now)
         else:
@@ -5161,8 +5215,24 @@ def _cgroupless_abort(timer: str, failed_at: str | None) -> list[BatchRun]:
     return [BatchRun(timer, end, 0.0, ok=False)]
 
 
+POLY_SWEEP_TIMER = "hyxlab-poly-sweep.timer"
+
+
+def poly_cut_runs(now: datetime | None = None) -> list[BatchRun]:
+    """The poly sweep's ABORTED runs over the universe tripwire's 10 days.
+
+    An unreadable journal is no cut runs: the tripwire then judges every
+    settled group, which is what it did before it could tell (a false red at
+    worst, never a silenced one).
+    """
+    runs = read_batch_runs(days=10, now=now, timers=(POLY_SWEEP_TIMER,))[POLY_SWEEP_TIMER]
+    return [r for r in runs or [] if not r.ok]
+
+
 def read_batch_runs(
-    days: int = BATCH_RUN_LOOKBACK_DAYS, now: datetime | None = None
+    days: int = BATCH_RUN_LOOKBACK_DAYS,
+    now: datetime | None = None,
+    timers: Sequence[str] | None = None,
 ) -> dict[str, list[BatchRun] | None]:
     """Completed runs per budgeted unit, or None for a unit journald cannot reach.
 
@@ -5177,7 +5247,7 @@ def read_batch_runs(
     # inside the lookback; the context ones are siblings, never verdicts.
     since = now - timedelta(days=days + BATCH_RUN_CONTEXT_DAYS)
     out: dict[str, list[BatchRun] | None] = {}
-    for timer in sorted(BATCH_RUN_BUDGET_H):
+    for timer in sorted(BATCH_RUN_BUDGET_H if timers is None else timers):
         service = timer.removesuffix(".timer") + ".service"
         text = _journal(service, since, now)
         if text is None:
@@ -5719,7 +5789,7 @@ def main() -> None:
         qa_disk_headroom()  # filesystem-only; must not be gated by an archive lock
         qa_stream(args.hours)
         qa_divergence()  # sidecar ledger + report dir; never gated by the archive lock
-        pull_age_d = qa_archive(args.hours)
+        pull_age_d = qa_archive(args.hours, poly_cut=poly_cut_runs())
         qa_signals_fetch(pull_age_d)  # sidecar witness; the archive cannot see a dropped series
         qa_collect_skips()  # sidecar journal; never gated by the archive lock
         qa_collect_spool()  # the recovery half of the same hole; also sidecar-only

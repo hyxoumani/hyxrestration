@@ -5678,6 +5678,37 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+255. **2026-11-29 10:36Z -- QA read a sweep the poweroff cut as a collapse
+    of the Polymarket universe** (class: a detector that takes "old
+    enough" for "finished"). `poly swept universe not shrinking` groups
+    `poly_market_stats` by the run's start stamp and calls a group
+    COMPLETED once it is 20 h old (`RUN_SETTLE_H`, written for the run
+    still walking at QA time). The stats rows land in the walk's
+    mid-series flushes, so a run that never finished leaves a group as
+    large as it got: the 11-28 04:15Z run was TERMed by the host
+    poweroff 1 h 50 min in with 2,400 of its 19,359 enumerated markets
+    flushed, and the 11-29 QA printed `FAIL ... last completed sweep
+    2026-11-28 04:15Z enumerated 2400 markets vs prior-10d peak 19198`
+    -- a venue universe at 12% that never existed, on a day with six
+    true red lines beside it. The same run was already named an abort
+    by `batch units within measured run budget` twenty lines down, from
+    the journal; the archive itself carries no completion marker.
+    **Cost: one false red in one QA run, caught on the first read; no
+    data.** Fixed: `qa.poly_cut_runs` reads the poly sweep's aborted
+    runs from its journal BEFORE the archive hold, and a stats group
+    stamped inside one votes on neither side of the ratio and is named
+    on the line (`1 cut run(s) left out ... 11-28 04:15Z 2400 markets,
+    unit aborted 1.84h in`). Every run aborting empties the window and
+    lands in the existing escalating SKIP branch, so the exclusion
+    cannot silence a sweep that never ends; an unreadable journal
+    excludes nothing. Replayed on `hyxlab.Sun.duckdb` with the real
+    journal: 9 groups, 1 cut, verdict on 11-27's 19,198 against a peak
+    of 18,966. 3 tests, the exclusion red against a diffed mutant.
+    **Rule: a settle time separates "in flight" from "stopped", never
+    "stopped" from "finished" -- a check that says `completed` needs a
+    witness of completion, and when a neighbouring check already holds
+    one, two checks disagreeing about the same run is the finding.**
+
 254. **2026-11-28 20:15Z -- the first autoloop run after a reboot could not
     find `claude`** (class: an environment a unit inherits from a session
     that may not exist yet). `scripts/autoloop.sh` called `claude` by bare
