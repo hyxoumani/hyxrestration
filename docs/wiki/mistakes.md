@@ -5678,6 +5678,43 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+262. **2026-12-01 15:31Z -- the disk floor's refusal was written to "ride
+    every existing full-disk path unchanged" and two of those paths could
+    not catch it; the suite that should have said so was reading the
+    host's disk** (class: a new exception type introduced under handlers
+    typed for the old one; and a test pin that a test can undo). The floor
+    (#257) raises `DiskFloorRefused`, an `OSError`, with ENOSPC's text so
+    `sweep.is_disk_full` matches it. But the Kalshi sweep's loop is
+    `except duckdb.Error`, and the text test sits INSIDE that handler: on
+    the first sustained crossing (15:29Z) the 06:10Z sweep died with a
+    traceback at 15:31:00Z, exit 1, 9 h 21 min in -- not the designed
+    `SKIPPED: archive disk FULL`, 25-min wait, `ABORT` -- and
+    `hyxlab-breadth` (`writer_burst` too) exited 1 with a traceback every
+    five minutes, 8 times by 16:07Z, where the collector exits 75. The
+    poly sweep, the collector, the stream and the shadow, each of which
+    got an end-to-end test with the floor refusing, all printed their
+    designed lines; the two that got only `writer_burst raises` did not.
+    Nothing was lost (watermarks move only in a series' final burst), the
+    cost is two units filed as crashes and a sweep that would have died
+    the same way in the 12:03Z two-minute dip had a flush landed in it.
+    Then the fix could not be promoted: 15 tests failed in promote's gate.
+    `tests/conftest.py` pinned the floor's reading with `monkeypatch`, a
+    dozen stream tests call `monkeypatch.undo()` (wholesale), and two more
+    run a real child process -- so the suite had been reading the host all
+    along and went red the hour the disk went under 1 GiB, shutting the
+    gate exactly when the full-disk fixes needed it. Fixed: both loops
+    catch the refusal by name (breadth exits 75 `skipped: archive disk
+    FULL`), with loop-level tests that are red without it; the pin is set
+    and restored by hand; the child scripts zero `DISK_FLOOR_B`. Not
+    fixed, by-hand tools only: `backfill`, `reconcile`,
+    `poly_tail_backfill`, `poly_result_repair`, `poly_unmark_errors` still
+    traceback on the refusal. **Rule: a new exception that is meant to
+    ride an existing handler is tested THROUGH that handler, at the loop
+    that owns it, once per caller -- matching the old error's text is not
+    matching its type. And a suite-wide pin on host state is set outside
+    `monkeypatch`, then proved by running the suite's undo-calling tests
+    with the host state made bad on purpose.**
+
 261. **2026-11-30 08:35Z -> 2026-12-01 14:20Z -- "the host went down at
     07:54:48Z" was the journal's last line, and the host was up for at
     least five more hours** (class: an instrument's last reading taken as

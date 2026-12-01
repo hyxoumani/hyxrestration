@@ -1236,7 +1236,14 @@
   `[shadow] ledger persist declined (DiskFloorRefused...); held for retry`
   each poll (fills kept in memory, landed when space returns) and, booted
   under the floor, ONE `[shadow] start WAITING: ledger disk FULL` line
-  instead of a restart every 30 s. Tests never read the host's disk (`tests/conftest.py`). The
+  instead of a restart every 30 s. The Kalshi sweep and breadth caught
+  only `duckdb.Error` and died with tracebacks on the first sustained
+  crossing (12-01 15:31Z, mistakes #262); fixed 16:08Z -- `[breadth]
+  skipped: archive disk FULL`, exit 75, and the sweep's `SKIPPED` /
+  25-min wait / `ABORT`. The by-hand tools on `writer_burst` (backfill,
+  reconcile, the poly repair tools) still traceback on it. Tests never
+  read the host's disk (`tests/conftest.py`, pinned outside `monkeypatch`
+  because `monkeypatch.undo()` is wholesale). The
   03:30Z backup scans its staged copy before replacing a slot: `[backup]
   ... every block checksum verified in N s` is the nightly clean reading,
   `NOT PUBLISHED` (unit FAILED) means the LIVE file is torn and the slot
