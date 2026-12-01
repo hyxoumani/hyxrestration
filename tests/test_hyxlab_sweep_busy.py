@@ -415,3 +415,59 @@ def test_wait_for_space_gives_up_at_its_budget():
 def test_the_full_disk_wait_stands_for_the_same_minutes_as_the_lock_fuse():
     budget_s = sweep_mod.BURST_OPEN_RETRIES * sweep_mod.BURST_OPEN_DELAY_S
     assert sweep_mod.ABORT_CONSEC_LOCK_SKIPS * budget_s == sweep_mod.DISK_FULL_WAIT_S
+
+
+# ---- the disk FLOOR's refusal rides the same branch (mistakes #262) ----------
+#
+# `hyxlab.diskfloor` raises an OSError before the attach. The loop caught
+# `duckdb.Error` only, so in production (2026-12-01 15:31Z) the refusal went
+# through it and ended a 9 h 21 min run with a traceback, exit 1.
+
+
+def _floor():
+    from hyxlab.diskfloor import DiskFloorRefused
+
+    return DiskFloorRefused(
+        28,
+        "No space left on device (refused BEFORE the write: 1.07 GB free is under"
+        " the 1.07 GB floor)",
+        "data/hyxlab.duckdb",
+    )
+
+
+def test_the_floors_refusal_is_not_a_duckdb_error_and_reads_as_a_full_disk():
+    # Vacuity guard: if it ever becomes a duckdb.Error the tests below prove nothing.
+    assert not isinstance(_floor(), duckdb.Error)
+    assert sweep_mod.is_disk_full(_floor()) is True
+
+
+def test_a_floor_refusal_waits_for_space_and_the_sweep_goes_on(monkeypatch):
+    seen: set[str] = set()
+
+    def refused_once(db, ticker, days, sess, max_markets):
+        if ticker == "S010" and ticker not in seen:
+            seen.add(ticker)
+            raise _floor()
+        return 1, 1, False
+
+    monkeypatch.setattr(sweep_mod, "wait_for_space", lambda db, **kw: (True, 135.0, 3 * 1024**3))
+    _wire(monkeypatch, refused_once)
+    totals = sweep_mod.run_sweep("unused.duckdb", 2, ["Test"])
+    assert totals["aborted"] is False
+    assert totals["disk_full_skips"] == 1 and totals["disk_full_wait_s"] == 135.0
+    assert totals["markets"] == 99
+
+
+def test_a_floor_refusal_with_no_space_back_aborts_cleanly_not_with_a_traceback(
+    monkeypatch, capsys
+):
+    def always(db, ticker, days, sess, max_markets):
+        raise _floor()
+
+    monkeypatch.setattr(sweep_mod, "wait_for_space", lambda db, **kw: (False, 1500.0, 0))
+    _wire(monkeypatch, always)
+    totals = sweep_mod.run_sweep("unused.duckdb", 2, ["Test"])
+    assert totals["aborted"] is True
+    out = capsys.readouterr().out
+    assert "S000 SKIPPED: archive disk FULL (DiskFloorRefused" in out
+    assert "ABORT at S000: the archive's disk is FULL" in out

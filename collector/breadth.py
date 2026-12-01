@@ -118,6 +118,7 @@ import requests
 
 from collector.sweep import MARKETS_PAUSE_S, writer_burst
 from collector.venues import kalshi
+from hyxlab.diskfloor import DiskFloorRefused
 from hyxlab.models import Snapshot
 from hyxlab.store import attach_wait_block, attach_wait_line, lock_holder, reset_attach_waits
 
@@ -447,6 +448,13 @@ def main() -> None:
                     # as exit 1 + traceback three times in the 2026-11-09
                     # 10:19-10:27Z router outage, which the digest reads as a
                     # crash (mistakes #170). Exit 75 naming the venue instead.
+                    # And one more: the disk floor's refusal (`hyxlab.
+                    # diskfloor`) is the archive declining a write it could
+                    # not finish, nothing of this cycle's -- exit 1 + traceback
+                    # every five minutes from 2026-12-01 15:32Z (mistakes #262).
+                    if isinstance(e, DiskFloorRefused):
+                        print("[breadth] skipped: archive disk FULL", flush=True)
+                        sys.exit(75)  # EX_TEMPFAIL
                     if isinstance(e, kalshi.TRANSPORT_ERRORS):
                         print(
                             f"[breadth] skipped: venue unreachable ({type(e).__name__}):"

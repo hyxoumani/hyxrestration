@@ -594,6 +594,20 @@ def test_an_unreachable_venue_is_a_skip_not_a_crash(monkeypatch, capsys):
     assert "Traceback" not in out
 
 
+def test_the_disk_floors_refusal_is_a_skip_not_a_crash(monkeypatch, capsys):
+    """2026-12-01 15:32Z on: under the 1 GiB floor every cycle died with a
+    traceback and exit 1 while the collector, refused by the same floor,
+    exited 75 (mistakes #262)."""
+    from hyxlab.diskfloor import DiskFloorRefused
+
+    err = DiskFloorRefused(28, "No space left on device (refused BEFORE the write)", "x")
+    main = _run_once_failing_with(monkeypatch, err)
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 75
+    assert "[breadth] skipped: archive disk FULL" in capsys.readouterr().out
+
+
 def test_a_timeout_is_the_same_fault_class(monkeypatch, capsys):
     main = _run_once_failing_with(monkeypatch, requests.exceptions.ReadTimeout("read timed out"))
     with pytest.raises(SystemExit) as exc:

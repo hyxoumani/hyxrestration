@@ -37,7 +37,7 @@ import requests
 from collector.netwait import OutagePause
 from collector.stmtcost import StatementCost
 from collector.venues import kalshi
-from hyxlab.diskfloor import refuse_below_floor
+from hyxlab.diskfloor import DiskFloorRefused, refuse_below_floor
 from hyxlab.lockid import describe_holder, instance_lock_or_reason, note_holder
 from hyxlab.store import (
     Store,
@@ -1115,7 +1115,13 @@ def run_sweep(
                     f" resumes next run",
                     flush=True,
                 )
-        except duckdb.Error as e:
+        except (duckdb.Error, DiskFloorRefused) as e:
+            # `DiskFloorRefused` is an OSError, not a DuckDB error: caught by
+            # name, because for its first day (12-01) it was not, and the
+            # floor's refusal -- written to ride the disk-full branch below
+            # "unchanged" -- went straight through this handler and ended a
+            # 9 h 21 min run with a traceback at 15:31Z (mistakes #262).
+            #
             # A lost writer open is the ONE failure this loop used to let
             # kill the whole run: `writer_burst` raised straight through
             # run_sweep and main, and the 09-10 06:10Z sweep died at series
@@ -1189,7 +1195,7 @@ def run_sweep(
             try:
                 with writer_burst(db) as store:
                     store.log_sweep(ticker, None, None, 0, 0, "error", str(e)[:200])
-            except duckdb.Error:
+            except (duckdb.Error, DiskFloorRefused):
                 # The breaker must not be disarmed by the archive being
                 # busy: losing the audit row is worse than not counting
                 # this failure, but letting the open kill the run is worst.
@@ -1552,7 +1558,7 @@ def main() -> None:
                 for ticker, why in skipped:
                     store.log_sweep(ticker, None, None, 0, 0, "busy", why)
                 print(f"[sweep] db={store.counts()}")
-        except duckdb.Error as e:
+        except (duckdb.Error, DiskFloorRefused) as e:
             # A closing-census open that loses to a reader must not retitle
             # a completed run as a failed one — every series is already
             # persisted at this point and the census is a journal nicety.
