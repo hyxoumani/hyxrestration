@@ -5678,6 +5678,33 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+263. **2026-12-01 17:30Z -> 20:25Z -- the collector's cycle spool dropped 36
+    complete fetched cycles at a 24-file cap while holding 54 MB of text
+    that gzips to 2.5 MB** (class: a cap written as a COUNT for a resource
+    that is spent in BYTES, with the bytes never measured against the
+    encoding). `spool.MAX_FILES = 24` was sized on 2026-09-10 as "2 h
+    (~43 MB)" for lock contention, which clears in minutes. The first
+    incident that lasts hours is a full disk: from 15:29Z every cycle was
+    refused by the floor and spooled, the cap was reached at 17:25Z, and
+    from 17:30Z each new cycle threw the oldest away (36 `dropped`, `spool
+    full` events, 17:30:22Z..20:25:23Z) -- the 5-min tape's cycles of
+    15:30Z..18:25Z are gone. The 16:13Z status entry read the cap, predicted the drops
+    to the half hour and filed them under the user's disk. Measured on
+    one of the files: 2,328,988 B of JSON -> 105,531 B at gzip level 6 in
+    0.01 s (22x; xz 69,432 B in 0.15 s). Fixed (a277ec2, promoted
+    ~20:25Z, no daemon restart): payloads are `cycle-*.json.gz`, the cap
+    is 288 files (24 h) AND 52 MiB, plain files still drain and are
+    gzipped in place on the next spool with their mtime kept (QA's stale
+    check ages by it); QA lists pending cycles through `spool.spooled`.
+    Rehearsed on a reflink copy of the live spool (55,893,157 ->
+    2,532,226 B, 25 of 25 drain in order, 161,376 rows) and read in
+    production at 20:30:23Z: 25 files, 2,637,529 B, no `dropped` line.
+    **Rule: when a bounded buffer starts dropping, price its payload
+    against a compressor before calling the bound the disk's -- a cap is
+    a byte budget, so state it in bytes and measure what a byte buys.
+    And a prediction of our own data loss ("the tape starts losing cycles
+    at ~17:30Z") is a work item for that pass, not a line for the user.**
+
 262. **2026-12-01 15:31Z -- the disk floor's refusal was written to "ride
     every existing full-disk path unchanged" and two of those paths could
     not catch it; the suite that should have said so was reading the

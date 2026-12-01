@@ -44,8 +44,8 @@ bounded queue is mistake #46 with a cap on it.
 THE CAP IS A DISK BUDGET, AND UNTIL 2026-12-01 IT WAS SPENT 22x OVER. The
 first cap was 24 files of plain JSON, "2 h (~43 MB)". On 2026-12-01 the
 archive disk sat under the 1 GiB write floor from 15:29Z, every cycle was
-spooled, and from 18:05Z the cap dropped one complete fetched cycle every
-five minutes (26 by 20:10Z) out of a 54 MB directory. Measured on one of
+spooled, and from 17:30Z the cap dropped one complete fetched cycle every
+five minutes (36 by 20:25Z) out of a 54 MB directory. Measured on one of
 those files: 2,328,988 B of JSON is 105,531 B through gzip level 6 in
 0.01 s (xz 69,432 B in 0.15 s; gzip is stdlib and the margin is not worth
 a dependency in the collector's unit). So payloads are written gzipped,

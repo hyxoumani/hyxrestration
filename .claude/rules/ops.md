@@ -1249,3 +1249,10 @@
   `NOT PUBLISHED` (unit FAILED) means the LIVE file is torn and the slot
   still holds the last good copy -- do not re-run the backup, scan and
   repair the live file first.
+- The collector's cycle spool (`data/collect_spool`, `cycle-*.json.gz` since
+  2026-12-01 20:25Z) holds 24 h of skipped cycles, 288 files / 52 MiB,
+  ~105 kB each; before that it held 2 h of plain JSON and dropped 36 cycles
+  on 12-01, 15:30Z..18:25Z (mistakes #263). `grep -c '"dropped"' data/collect_spool.jsonl`
+  is the loss; the drain has 60 s a cycle (`DRAIN_BUDGET_S`), so a long
+  spool lands over several cycles after the disk comes back -- read the
+  collector line's drained/remaining counts, not yet measured at this depth.
