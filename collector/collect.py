@@ -36,6 +36,7 @@ import requests
 
 from collector import rawlag, rawsizes, spool
 from collector.venues import kalshi, nws, polymarket
+from hyxlab.diskfloor import DiskFloorRefused, refuse_below_floor
 from hyxlab.lockid import note_holder, read_holder
 from hyxlab.models import Forecast, MarketInfo, Snapshot, SourceResult
 from hyxlab.store import Store, lock_holder, open_retry
@@ -342,7 +343,9 @@ def _skip_cycle(cyc: Cycle, reason: str, waited: float, holder: dict | None) -> 
         print(f"[collect] spool failed, cycle LOST: {type(e).__name__}: {e}")
     # Nonzero exit (the caller's) so systemd records it, AND a durable
     # record so an instrument that never sees systemd can count the hole.
-    if holder and "attach_holder" in holder:
+    if holder and "disk_free_b" in holder:
+        who = f"nobody: {holder['disk_free_b'] / 1e9:.2f} GB free on the archive's disk"
+    elif holder and "attach_holder" in holder:
         who = holder["attach_holder"] or "no live holder named"
     elif holder:
         who = (
@@ -483,6 +486,22 @@ def cycle_line(
     )
 
 
+#: The skip ledger's `reason` for a cycle refused by `hyxlab.diskfloor`.
+DISK_FULL_REASON = "archive disk full"
+
+
+def disk_skip_line(
+    exc: OSError, fs_free_b: int | None, io_full: int | None = None, net: str | None = None
+) -> str:
+    """The line a disk-floor skip prints INSTEAD of `cycle_line`. Same three
+    host fields under the same names, because HOSTFS, HOSTIO and HOSTTCP grep
+    this unit's journal for them and a full disk must not blind all three."""
+    return (
+        f"[collect] {datetime.now(UTC).isoformat()} SKIPPED: archive disk FULL"
+        f" ({exc.strerror}) fs_free_b={fs_free_b} io_full_us={io_full} net={net}"
+    )
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="hyxlab market-data collector")
     ap.add_argument("--db", default="data/hyxlab.duckdb")
@@ -519,6 +538,23 @@ def main() -> None:
         kalshi_req = pace["requests"]
         kalshi_429 = kalshi.retry_counts()["rate_limit"]
         fetch_s = time.monotonic() - t0
+        # Under the disk floor the archive is not attached at all: the
+        # kernel's own refusal lands mid-checkpoint and tore this very file
+        # on 2026-11-30 (mistakes #257). The cycle is spooled like any other
+        # skip (~1.8 MB, capped at MAX_FILES; a spool the disk refuses says
+        # so and loses only this cycle), and the line still carries the three
+        # host fields the digest reads from this unit -- a full disk is when
+        # HOSTFS most needs its 5-minute sample.
+        try:
+            refuse_below_floor(args.db)
+        except DiskFloorRefused as e:
+            free_b = fs_free_bytes(args.db)
+            _skip_cycle(cyc, DISK_FULL_REASON, 0.0, {"disk_free_b": free_b or 0})
+            print(disk_skip_line(e, free_b, io_full_us(), net_counters()), flush=True)
+            if args.once:
+                sys.exit(75)  # EX_TEMPFAIL
+            time.sleep(args.interval)
+            continue
         # The lock budget is a budget for the CYCLE, not for the wait: the
         # fetch now runs first, and a wait of the full LOCK_WAIT_S on top
         # of it could still be running when the next 5-min firing arrives.

@@ -127,3 +127,126 @@ def test_the_sweep_loop_stops_on_a_flush_the_disk_refused(monkeypatch, capsys, t
     assert ei.value.code == 75
     assert flushes[0] == 1
     assert "ABORT: the archive's disk is FULL" in capsys.readouterr().out
+
+
+# --- the stream daemon's flush -------------------------------------------------
+
+
+def _book_event(i: int):
+    from datetime import datetime, timedelta
+
+    from hyxlab.streamstore import BookEvent
+
+    return BookEvent(
+        venue="kalshi",
+        market_id="M",
+        recv_ts=datetime(2026, 12, 1, 8, 0) + timedelta(microseconds=i),
+        src_ts=None,
+        sid=1,
+        seq=i,
+        kind="delta",
+        side="yes",
+        price=0.5,
+        qty=1.0,
+    )
+
+
+def test_stream_flush_refuses_before_it_stages_or_attaches_and_keeps_every_row(
+    tmp_path, monkeypatch
+):
+    from hyxlab import streamstore
+
+    store = streamstore.StreamStore(tmp_path / "s.duckdb")
+    store.append_events([_book_event(i) for i in range(50)])
+    assert store.flush_outcome().rows == 50  # vacuity: above the floor it writes
+    store.append_events([_book_event(i) for i in range(50, 80)])
+    monkeypatch.setattr(diskfloor, "fs_free_b", lambda _db: diskfloor.FLOOR_B - 1)
+    monkeypatch.setattr(streamstore, "duck_connect", lambda *a, **k: pytest.fail("attached"))
+    monkeypatch.setattr(
+        streamstore.StreamStore, "_stage", lambda *a, **k: pytest.fail("staged a CSV")
+    )
+    with pytest.raises(DiskFloorRefused) as ei:
+        store.flush_outcome()
+    assert "No space left on device" in str(ei.value)
+    assert store.pending == 30  # nothing left the buffer
+    assert store.spilled == 0  # and nothing was spilled onto the full disk
+    assert not list(tmp_path.glob("*.spill*"))
+
+
+def test_stream_flush_with_nothing_to_write_does_not_ask_the_disk(tmp_path, monkeypatch):
+    """An empty tick returns `touched=False` as before: the floor is a refusal
+    of a WRITE, and a refusal on an idle tick would open a stall episode about
+    an archive nobody tried to write (#103's rule, from the other side)."""
+    from hyxlab import streamstore
+
+    store = streamstore.StreamStore(tmp_path / "s.duckdb")
+    monkeypatch.setattr(diskfloor, "fs_free_b", lambda _db: 0)
+    out = store.flush_outcome()
+    assert (out.rows, out.touched) == (0, False)
+
+
+# --- the 5-minute collector ------------------------------------------------------
+
+
+def _collect_once_under_the_floor(monkeypatch, tmp_path, free_b: int):
+    from datetime import UTC, datetime
+
+    from collector import collect
+    from hyxlab.models import Snapshot
+
+    ts = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(collect, "load_watchlist", lambda p: {})
+    monkeypatch.setattr(
+        collect,
+        "fetch_cycle",
+        lambda wl, session=None: collect.Cycle(
+            ts=ts, kalshi_snaps=[Snapshot(venue="kalshi", market_id="LIVE", ts=ts)]
+        ),
+    )
+    monkeypatch.setattr(
+        collect, "acquire_writer_lock", lambda **kw: pytest.fail("took the writer lock")
+    )
+    monkeypatch.setattr(collect, "_open_archive", lambda *a, **k: pytest.fail("attached"))
+    monkeypatch.setattr(collect, "fs_free_bytes", lambda _db: free_b)
+    monkeypatch.setattr(collect, "io_full_us", lambda: 777)
+    monkeypatch.setattr(collect, "net_counters", lambda: "enp7s0/1/2/3/4/5/6/7")
+    monkeypatch.setattr(diskfloor, "fs_free_b", lambda _db: free_b)
+    monkeypatch.setattr(collect.sys, "argv", ["collect", "--once"])
+    with pytest.raises(SystemExit) as ei:
+        collect.main()
+    return ei.value.code
+
+
+def test_collector_under_the_floor_spools_the_cycle_and_never_attaches(
+    monkeypatch, tmp_path, capsys
+):
+    import json
+
+    from collector import collect, spool
+
+    code = _collect_once_under_the_floor(monkeypatch, tmp_path, 500_000_000)
+    assert code == 75  # a skip like any other: qa_collect_skips counts it
+    files = spool.spooled(str(tmp_path / "data/collect_spool"))
+    assert len(files) == 1
+    got = spool.decode_cycle(json.loads(files[0].read_text()))
+    assert [s.market_id for s in got["kalshi_snaps"]] == ["LIVE"]
+    rec = json.loads((tmp_path / "data/collect_skips.jsonl").read_text().splitlines()[-1])
+    assert rec["reason"] == collect.DISK_FULL_REASON
+    assert rec["holder"] == {"disk_free_b": 500_000_000}
+    out = capsys.readouterr().out
+    assert "skipped: archive disk full for 0s by nobody: 0.50 GB free" in out
+
+
+def test_the_skip_line_still_feeds_the_three_host_rows(monkeypatch, tmp_path, capsys):
+    """HOSTFS, HOSTIO and HOSTTCP read these fields from this unit's journal
+    with the digest's own regexes; a full disk is when they are needed."""
+    from collector import health
+
+    _collect_once_under_the_floor(monkeypatch, tmp_path, 500_000_000)
+    line = next(
+        ln for ln in capsys.readouterr().out.splitlines() if "SKIPPED: archive disk FULL" in ln
+    )
+    assert health._FS_FREE_RE.search(line).group(1) == "500000000"
+    assert health._IO_FULL_RE.search(line).group(1) == "777"
+    assert health._NET_RE.search(line).group(1) == "enp7s0"

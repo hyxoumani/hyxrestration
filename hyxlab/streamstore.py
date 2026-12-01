@@ -84,6 +84,7 @@ from pathlib import Path
 
 import duckdb
 
+from hyxlab.diskfloor import FLOOR_B, refuse_below_floor
 from hyxlab.store import duck_connect
 
 _SCHEMA = """
@@ -964,6 +965,11 @@ class StreamStore:
     # preserved — and survives a daemon restart.
     SPILL_CAP = 2_000_000
 
+    #: Free bytes under which a flush is refused before it stages or attaches
+    #: (`hyxlab.diskfloor`, mistakes #257). An attribute so the real-ENOSPC
+    #: rehearsal on a 24 MB tmpfs can still reach the kernel's own refusal.
+    DISK_FLOOR_B = FLOOR_B
+
     #: Rows/s one `flush()` sustains end to end — sidecar parse, the insert
     #: into every table, commit. This is the rate a SHUTDOWN drain is
     #: racing; it is not the rate rows ARRIVE at (`BUFFER_ROWS_PER_S`), and
@@ -1154,6 +1160,13 @@ class StreamStore:
             n = self.pending
             if n == 0 and not self._spill_path.exists():
                 return FlushOutcome(rows=0, touched=False)
+            # Refused BEFORE the buffers move and before anything is staged
+            # or attached when the disk is under the floor: the kernel's own
+            # refusal lands mid-checkpoint and can tear the file (mistakes
+            # #257). Nothing to restore -- the rows never left the buffer --
+            # and NO spill: the sidecar is on the same disk, and at ~0.5M
+            # rows a minute it would spend the last GiB in about three.
+            refuse_below_floor(str(self.path), floor_b=self.DISK_FLOOR_B)
             events, self._events = self._events, []
             trades, self._trades = self._trades, []
             gaps, self._gaps = self._gaps, []

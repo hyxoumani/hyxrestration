@@ -1208,8 +1208,15 @@
   attaching anything; the repair recipe is in that script's docstring.
   Since 2026-12-01 `hyxlab.diskfloor` refuses a write burst under 1 GiB
   free before it attaches (`[sweep] ... SKIPPED: archive disk FULL`,
-  `[poly] flush SKIPPED: archive disk FULL` then `ABORT`, exit 75); the
-  5-minute collector and the stream's flush have no floor yet. The
+  `[poly] flush SKIPPED: archive disk FULL` then `ABORT`, exit 75). Since
+  2026-12-01 08:15Z run the 5-minute collector and the stream's flush have
+  it too: the collector spools the cycle, exits 75 and prints `[collect] ...
+  SKIPPED: archive disk FULL ... fs_free_b= io_full_us= net=` (the three
+  host rows keep their sample); the stream prints `flush FAILED
+  (DiskFloorRefused: [Errno 28] ... refused BEFORE the write` with the rows
+  held in memory and NOT spilled -- under the floor its buffer still dies
+  at the 4G cap every ~20 min (#174), so the floor buys an untorn archive,
+  not the rows. Tests never read the host's disk (`tests/conftest.py`). The
   03:30Z backup scans its staged copy before replacing a slot: `[backup]
   ... every block checksum verified in N s` is the nightly clean reading,
   `NOT PUBLISHED` (unit FAILED) means the LIVE file is torn and the slot

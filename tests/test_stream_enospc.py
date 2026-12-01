@@ -67,6 +67,7 @@ ballast = mnt / "ballast"
 ballast.write_bytes(os.urandom(12 << 20))
 store = StreamStore(db)
 store.SPILL_CAP = BATCH  # so every full-disk tick also drives the overflow spill
+store.DISK_FLOOR_B = 0  # this rehearsal is of the KERNEL's refusal, past the floor
 res = {"landed": 0, "errors": []}
 for _ in range(400):  # fill through the store's own flush
     store.append_events(mk(BATCH))

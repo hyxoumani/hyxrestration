@@ -386,3 +386,15 @@ def _venues_reachable(monkeypatch):
     from collector import netwait
 
     monkeypatch.setattr(netwait, "_reachable", lambda host, timeout_s=5.0: True)
+
+
+@pytest.fixture(autouse=True)
+def _disk_floor_reads_a_roomy_disk(monkeypatch):
+    """`hyxlab.diskfloor` reads the HOST's free space, and every writer of an
+    archive now asks it first: on the shared disk this suite runs on (5 GB
+    free on 2026-12-01, under the floor within hours) a test of a write would
+    otherwise be a test of the neighbours. Tests of the floor itself override
+    this with their own reading."""
+    from hyxlab import diskfloor
+
+    monkeypatch.setattr(diskfloor, "fs_free_b", lambda _db: 1 << 40)

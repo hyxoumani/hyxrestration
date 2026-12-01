@@ -5743,8 +5743,14 @@ Format: what happened → root cause → error type → prevention tier
     had no stop and enumerated 3.6 h past 1,358 refused flushes, now
     waits for 2 GB as the Kalshi sweep does and exits 75 when it does not
     come back (`disk_full_stop`). 11 tests, three diffed mutants red.
-    Still owed: the 5-minute collector's cycle and the stream daemon's
-    flush write under no floor. And the backup: `collector.backup`
+    Paid 12-01 08:15Z run: the 5-minute collector refuses after its
+    fetch and before the flock (cycle spooled, exit 75, a `SKIPPED:
+    archive disk FULL` line that still carries `fs_free_b=`,
+    `io_full_us=` and `net=`), and `StreamStore.flush_outcome` refuses
+    before it stages or attaches (rows stay in the buffer, nothing is
+    spilled onto the full disk). The stream's refusal saves the FILE,
+    not the rows: its buffer still dies at the cgroup cap. And the
+    backup: `collector.backup`
     copied whatever the live file was over the same weekday's slot, so a
     tear nobody noticed would have replaced every good copy of itself
     inside a week with a clean journal line each night. It now scans the
