@@ -2838,6 +2838,12 @@ class Daemon:
         adopted = self.store.adopt_snapshots()
         if adopted:
             _log(f"adopted {adopted} row(s) from shutdown snapshot(s) into the sidecar")
+        swept, swept_b = self.store.sweep_staged()
+        if swept:
+            _log(
+                f"removed {swept} staged CSV file(s) a killed run left beside the"
+                f" archive ({swept_b / 1e6:.1f} MB)"
+            )
         self.store.mark_startup_gap()
         self.stalls.arm(datetime.now(UTC))
         self._start_feed_watches()

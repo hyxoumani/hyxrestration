@@ -238,3 +238,45 @@ def test_no_staged_file_survives_a_flush_whose_insert_failed(tmp_path, monkeypat
     assert len(seen[0]) == 2  # vacuity: the files did exist when the load ran
     assert _staged_files(db) == []
     assert store.pending == 40
+
+
+# ---- staged files a KILLED run left behind (mistakes #261's twenty) ----------
+
+
+def test_the_boot_sweep_removes_orphaned_staged_files_and_nothing_else(tmp_path):
+    db = tmp_path / "s.duckdb"
+    store = StreamStore(db)
+    (tmp_path / ".book_events-26ds7pr8.csv").write_bytes(b"")  # the 11-30 shape
+    (tmp_path / ".stream_trades-abc.csv").write_bytes(b"x" * 1000)
+    keep = [
+        tmp_path / "s.duckdb.spill.jsonl",  # the sidecar: rows, not staging
+        tmp_path / ".book_events.csv",  # no mkstemp infix: not ours
+        tmp_path / ".unknown_table-abc.csv",
+        tmp_path / "book_events-abc.csv",
+    ]
+    for p in keep:
+        p.write_text("keep\n")
+    assert store.sweep_staged() == (2, 1000)
+    assert _staged_files(db) == [".book_events.csv", ".unknown_table-abc.csv"]
+    assert all(p.exists() for p in keep)
+    assert store.sweep_staged() == (0, 0)
+
+
+def test_the_sweep_takes_every_table_the_flush_can_stage(tmp_path):
+    """Derived from TABLES, so a new channel's staged files are swept too."""
+    store = StreamStore(tmp_path / "s.duckdb")
+    for t in streamstore.TABLES:
+        (tmp_path / f".{t}-k1ll3d.csv").write_bytes(b"1")
+    assert store.sweep_staged() == (len(streamstore.TABLES), len(streamstore.TABLES))
+    assert _staged_files(tmp_path / "s.duckdb") == []
+
+
+def test_the_daemon_sweeps_at_boot_before_its_first_flush_can_stage():
+    import inspect
+
+    from collector import streamd
+
+    src = inspect.getsource(streamd)
+    run = src[src.index("    async def run(self, duration") :]
+    assert run.index("self.store.sweep_staged()") < run.index("asyncio.create_task(")
+    assert "staged CSV file(s) a killed run left beside the" in run

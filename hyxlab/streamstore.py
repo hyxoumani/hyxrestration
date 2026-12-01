@@ -1276,6 +1276,32 @@ class StreamStore:
     # (the flush's failure path restores and overflow-spills them, and a
     # trim would race that), so the worst case is a duplicate, never a hole.
 
+    def sweep_staged(self) -> tuple[int, int]:
+        """Remove staged CSV files a KILLED process left beside the archive;
+        returns `(files, bytes)`.
+
+        `_stage_frame` removes its file on any exception and `flush_outcome`
+        unlinks every staged file in a `finally`, and SIGKILL runs neither:
+        the cgroup kills of 2026-11-30 left one `.book_events-*.csv` each, 20
+        by the next day (0 bytes there -- the kill landed in the row
+        conversion before the first write -- but a kill later in a staging is
+        a file of tens of MB on the disk whose fullness caused it). Nothing
+        else names these files, so only the OWNER may call this, at boot,
+        before its first flush: a second store staging into the same
+        directory would lose a file it is about to load.
+        """
+        files = size = 0
+        for table in TABLES:
+            for path in self.path.parent.glob(f".{table}-*.csv"):
+                try:
+                    n = path.stat().st_size
+                    path.unlink()
+                except OSError:
+                    continue
+                files += 1
+                size += n
+        return files, size
+
     @property
     def _snapshot_glob(self) -> str:
         return self.path.name + ".spill.snap-*.jsonl"

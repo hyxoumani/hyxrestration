@@ -233,6 +233,9 @@ class _Store:
     def adopt_snapshots(self) -> int:
         return 0
 
+    def sweep_staged(self) -> tuple[int, int]:
+        return 0, 0
+
     def mark_startup_gap(self) -> None:
         pass
 
