@@ -38,6 +38,7 @@ from pathlib import Path
 
 import duckdb
 
+from hyxlab.diskfloor import DiskFloorRefused, refuse_below_floor
 from hyxlab.lockid import db_owner_lock_or_reason
 from hyxlab.memcap import rss_anon_mb
 from hyxlab.store import (
@@ -523,6 +524,7 @@ class ShadowLedger:
         """
         if block is None:
             return
+        refuse_below_floor(str(self.path))
         with held_duck(str(self.path)) as conn:
             conn.execute(
                 "INSERT INTO shadow_stream_holds VALUES (?,?,?,?,?,?,?,?,?)",
@@ -548,6 +550,11 @@ class ShadowLedger:
     ) -> None:
         if not fills and equity is None and not settlements:
             return
+        # Refused BEFORE the attach under the disk floor (`hyxlab.diskfloor`,
+        # mistakes #257): the commit's checkpoint rewrites a metadata block
+        # in place and a kernel ENOSPC inside it can tear the file. The
+        # caller holds the rows exactly as it does for a lock refusal.
+        refuse_below_floor(str(self.path))
         with held_duck(str(self.path)) as conn:
             # ONE transaction. The caller advances its persisted-counters
             # only when this returns and re-sends the same fills when it
@@ -869,7 +876,7 @@ class ShadowRunner:
             self.ledger.persist(self.run_id, new_fills, equity, new_settlements)
             self._n_fills_persisted = len(self.sim.result.fills)
             self._n_settlements_persisted = len(self.sim.result.settlements)
-        except duckdb.Error as e:
+        except (duckdb.Error, DiskFloorRefused) as e:
             print(f"[shadow] ledger persist declined ({e!r}); held for retry", flush=True)
         # The sim appends one equity point PER SNAPSHOT (~2.3M/day at
         # stream rates) and shadow runs forever: the curve grew to ~800MB
@@ -893,6 +900,38 @@ def shadow_universe(watchlist: str | Path = DEFAULT_WATCHLIST) -> list[str]:
     millions of rows under a 1G cap (EXP-1375: an unsliced 24h seed died at
     10.4M rows). Pinning the universe keeps its input exactly what it was."""
     return list(load_watchlist(watchlist).get("kalshi_series", []))
+
+
+#: Seconds between looks at the disk while a start waits for it.
+DISK_WAIT_POLL_S = 60.0
+
+
+def wait_for_disk(db: str, *, sleep=time.sleep, poll_s: float = DISK_WAIT_POLL_S) -> float:
+    """Block a START until the ledger's disk is over the write floor; returns
+    the seconds waited.
+
+    A run's first acts are ledger writes (`ShadowLedger.__init__`'s schema,
+    `start_run`, `set_anchor`), and booted onto a full disk the daemon died
+    on the first commit and was restarted by systemd: 28 starts in 14 min on
+    2026-11-30 22:05Z, each a failed WAL write on `hyxshadow.duckdb`. Waiting
+    here, with the owner lock already held, is one line going in and one
+    coming out instead of a restart every 30 s -- and no commit attempted on
+    a disk that can refuse it halfway (mistakes #257)."""
+    waited = 0.0
+    while True:
+        try:
+            refuse_below_floor(db)
+        except DiskFloorRefused as e:
+            if waited == 0.0:
+                print(f"[shadow] start WAITING: ledger disk FULL ({e}); no run started", flush=True)
+            sleep(poll_s)
+            waited += poll_s
+            continue
+        if waited:
+            print(
+                f"[shadow] disk is over the floor again after {waited:.0f}s; starting", flush=True
+            )
+        return waited
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -923,6 +962,7 @@ def main() -> None:
         print(f"[shadow] {why}; not starting", flush=True)
         raise SystemExit(75)
 
+    wait_for_disk(SHADOW_DB)
     # So the block describes THIS run's attaches and not an import's.
     reset_attach_waits()
     strategies = build_strategies(args.strategy.split(","))
@@ -954,7 +994,7 @@ def main() -> None:
             # the cheapest thing in this loop to lose.
             try:
                 runner.ledger.record_holds(runner.run_id, holds)
-            except duckdb.Error as e:
+            except (duckdb.Error, DiskFloorRefused) as e:
                 print(f"[shadow] hold record declined ({e!r})", flush=True)
             last_report = time.monotonic()
         time.sleep(args.poll)
@@ -964,7 +1004,7 @@ def main() -> None:
     holds = stream_holds_block()
     try:
         runner.ledger.record_holds(runner.run_id, holds)
-    except duckdb.Error as e:
+    except (duckdb.Error, DiskFloorRefused) as e:
         print(f"[shadow] hold record declined ({e!r})", flush=True)
     print(stats_line("done: ", runner.stats, len(result.fills), holds), flush=True)
     print(json.dumps(result.metrics, default=str), flush=True)
