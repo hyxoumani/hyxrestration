@@ -837,3 +837,58 @@ def test_a_done_line_that_is_neither_json_nor_a_literal_reads_as_no_segments(mon
     monkeypatch.setattr(qa, "_journal", _sweep_journal(bad))
     (run,) = qa.read_batch_runs(now=datetime(2026, 10, 21, 10, 0, tzinfo=UTC))["hyxlab-sweep.timer"]
     assert run.segments == ""
+
+
+# ---- a run the HOST cut (mistakes #260) --------------------------------------
+#
+# The real shape, 2026-11-30: the poly sweep started on its slot, its last
+# journal record is 3.66 h in, and the next record of the unit is the next
+# boot's marker. No failure result, no `Consumed` line -- the manager died
+# with the host (and the journal had stopped hours before it, #261).
+POWEROFF_CUT_RUN = """\
+2026-11-29T22:15:00-06:00 hyz systemd[777]: Starting hyxlab polymarket daily archival sweep...
+2026-11-29T22:15:01-06:00 hyz python[1526317]: [poly] enumerating markets via Gamma (volume-desc)...
+2026-11-30T01:54:48-06:00 hyz python[1526317]: [poly] flush failed, batch held: FATAL Error: Failed to create checkpoint
+-- Boot 82885aecb39b451ebcb39cca01012755 --
+2026-11-30T22:15:00-06:00 hyz systemd[758]: Starting hyxlab polymarket daily archival sweep...
+2026-11-30T22:15:00-06:00 hyz python[458415]: [poly] enumerating markets via Gamma (volume-desc)...
+"""
+QA_12_01 = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+
+
+def _poly_journal(text):
+    return lambda unit, since, until: text if unit == "hyxlab-poly-sweep.service" else ""
+
+
+def test_a_run_cut_by_a_poweroff_is_an_abort_ending_at_its_last_record(monkeypatch):
+    monkeypatch.setattr(qa, "_journal", _poly_journal(POWEROFF_CUT_RUN))
+    runs = qa.read_batch_runs(now=QA_12_01)["hyxlab-poly-sweep.timer"]
+    # One run: the cut one. The run in flight after the boot has no end yet.
+    assert [(r.ok, r.end) for r in runs] == [(False, datetime(2026, 11, 30, 7, 54, 48, tzinfo=UTC))]
+    assert runs[0].wall_h == pytest.approx(3.663, abs=1e-3)
+    assert qa.poly_cut_runs(now=QA_12_01) == runs
+
+
+def test_the_cut_runs_stats_group_votes_on_neither_side_of_the_universe_ratio(monkeypatch):
+    """The 12-01 QA printed `last completed sweep 2026-11-30 04:15Z enumerated
+    2907 markets vs prior-10d peak 19359` off this group."""
+    monkeypatch.setattr(qa, "_journal", _poly_journal(POWEROFF_CUT_RUN))
+    groups = [(datetime(2026, 11, 30, 4, 15, 1), 2907), (datetime(2026, 11, 29, 4, 15, 2), 19359)]
+    kept, cut = qa._split_cut_runs(groups, qa.poly_cut_runs(now=QA_12_01))
+    assert kept == groups[1:]
+    assert [(ts, n) for ts, n, _ in cut] == groups[:1]
+
+
+def test_a_start_followed_by_a_start_with_no_boot_between_is_still_no_run(monkeypatch):
+    """Only the boot marker is evidence of a reset: without it the missing
+    accounting can be a journal line dropped on a full disk."""
+    text = "\n".join(ln for ln in POWEROFF_CUT_RUN.splitlines() if not ln.startswith("-- Boot"))
+    monkeypatch.setattr(qa, "_journal", _poly_journal(text))
+    assert qa.read_batch_runs(now=QA_12_01)["hyxlab-poly-sweep.timer"] == []
+
+
+def test_a_boot_marker_after_a_run_that_closed_cuts_nothing(monkeypatch):
+    text = GOOD_RUN_LINES.rstrip("\n") + "\n-- Boot 82885aecb39b451ebcb39cca01012755 --\n"
+    monkeypatch.setattr(qa, "_journal", _sweep_journal(text))
+    sweep = qa.read_batch_runs(now=datetime(2026, 8, 20, tzinfo=UTC))["hyxlab-sweep.timer"]
+    assert [r.ok for r in sweep] == [True]

@@ -255,10 +255,13 @@ def test_headroom_is_a_horizon_so_it_can_fail_and_recover(tmp_path):
     assert failed == {"archive disk headroom"}
 
 
-def test_a_partial_series_is_unprojected_never_an_optimistic_sum(tmp_path):
+def test_a_partial_series_is_unprojected_never_an_optimistic_sum(tmp_path, monkeypatch):
     """Summing only the archives that HAVE history understates the burn, and
     understating it is the reassuring direction. One unmeasurable archive
     makes the whole projection unmeasurable."""
+    # Pinned: this read the HOST's free space and went red on 2026-12-01 when
+    # the shared disk fell under the 2 GB the comment below takes for granted.
+    monkeypatch.setattr(qa.shutil, "disk_usage", lambda _p: _Usage(5 * GB))
     a = _live(tmp_path, "a", 1 * GB)
     b = _live(tmp_path, "b", 1 * GB)
     bdir = tmp_path / "backups"

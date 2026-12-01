@@ -5222,6 +5222,42 @@ def _cgroupless_abort(timer: str, failed_at: str | None) -> list[BatchRun]:
     return [BatchRun(timer, end, 0.0, ok=False)]
 
 
+def _record_ts(line: str) -> datetime | None:
+    """A journal record's own instant in UTC; None for a line that is not one."""
+    m = _JOURNAL_TS_RE.match(line)
+    if not m:
+        return None
+    try:
+        return datetime.fromisoformat(m.group(1)).astimezone(UTC)
+    except ValueError:
+        return None
+
+
+def _reset_cut(timer: str, started_at: datetime | None, last_at: datetime | None) -> list[BatchRun]:
+    """The run a host reset or poweroff ended, if one was open at the boot marker.
+
+    systemd writes a failure result and a `Consumed` line for a run it
+    outlives; a run the HOST dies under gets neither, because the manager
+    that would write them died with it. Its start was simply followed by the
+    next boot's marker, and until 2026-12-01 that parsed as no run at all:
+    the 11-30 04:15Z poly sweep, 3.66 h and 4,000 of 19,268 markets in at its
+    last journal record (07:54:48Z), was missing from the aborted runs, so the universe
+    tripwire took its partial stats group for an enumeration and printed
+    `last completed sweep ... enumerated 2907 markets vs prior-10d peak
+    19359` (mistakes #260; #255 fixed the same reading for an abort systemd
+    did record). Only the BOOT marker is evidence: a start followed by a
+    start with no accounting between them can be a dropped journal line, and
+    stays no run. The end is the run's last RECORD, a lower bound on when it
+    died and sometimes a loose one: that run's journal stopped at 07:54:48Z
+    because journald could no longer write to the full disk, and files the
+    box kept creating put the host up until at least 12:51Z (mistakes #261).
+    """
+    if started_at is None:
+        return []
+    end = last_at or started_at
+    return [BatchRun(timer, end, (end - started_at).total_seconds() / 3600.0, ok=False)]
+
+
 POLY_SWEEP_TIMER = "hyxlab-poly-sweep.timer"
 
 
@@ -5268,16 +5304,26 @@ def read_batch_runs(
         # every `Consumed`, so a done line can only ever describe the run
         # whose cgroup accounting follows it -- never ride on to the next.
         segments = ""
+        # The open run's start and the newest record seen since: a boot
+        # marker reached with a start still open is a run the HOST cut
+        # (`_reset_cut`).
+        started_at: datetime | None = None
+        last_at: datetime | None = None
 
         for line in text.splitlines():
             # Failure is announced BEFORE the cgroup accounting, so the flag is
             # always set by the time its own `Consumed` line arrives, and is
             # cleared there. A run BOUNDARY (the next start, or a reboot) with
             # the flag still set means that `Consumed` line never came.
-            if line.startswith("-- Boot") or _STARTING_RE.search(line):
+            boot = line.startswith("-- Boot")
+            if boot or _STARTING_RE.search(line):
                 runs += _cgroupless_abort(timer, failed_at)
+                if boot and failed_at is None:
+                    runs += _reset_cut(timer, started_at, last_at)
                 failed_at, segments = None, ""
+                started_at = last_at = None if boot else _record_ts(line)
                 continue
+            last_at = _record_ts(line) or last_at
             if _FAILED_RE.search(line) and f"{service}:" in line:
                 failed_at = failed_at or line.split(maxsplit=1)[0]
             d = _DONE_RE.search(line)
@@ -5289,6 +5335,7 @@ def read_batch_runs(
             if not m or m.group(2) != service:
                 continue
             ok, failed_at = failed_at is None, None
+            started_at = None
             run_segments, segments = segments, ""
             try:
                 end = datetime.fromisoformat(m.group(1)).astimezone(UTC)
