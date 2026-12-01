@@ -1203,6 +1203,18 @@
   `hyxlab.journalscope.user_scope`). While `ls /run/log/journal/*/` shows a
   growing `system.journal`, the journal since boot is RAM and dies at the
   next reboot: `sudo journalctl --flush` is the USER's.
+- The end of a journal is the end of the JOURNAL, not of the host. On
+  2026-11-30 the last line of any journal is 07:54:48Z and four status
+  entries dated the host's death there; the stream left a zero-byte
+  `data/.book_events-*.csv` at each cgroup kill until 12:51:12Z and the
+  sibling's hourly jobs wrote until 12:12Z -- the box was up at zero disk
+  for five more hours with journald unable to write (mistakes #261).
+  Before dating an outage, read a witness that does not go through
+  journald: `TZ=UTC find data ~/.local/state -newermt <last line> !
+  -newermt <boot> -printf '%T+ %p\n'` (`%T+` prints LOCAL time without
+  `TZ=UTC`), and the archive's head. QA's batch-run reader treats a start
+  followed by a boot marker as a run cut at its last RECORD -- a lower
+  bound (`qa._reset_cut`, mistakes #260).
 - A full disk can TEAR a DuckDB file on btrfs: a checkpoint rewrites a
   256 KiB metadata block in place and ENOSPC mid-block leaves a checksum
   that fails over intact data (11-30 06:18:27Z, six tables of
@@ -1220,7 +1232,11 @@
   (DiskFloorRefused: [Errno 28] ... refused BEFORE the write` with the rows
   held in memory and NOT spilled -- under the floor its buffer still dies
   at the 4G cap every ~20 min (#174), so the floor buys an untorn archive,
-  not the rows. Tests never read the host's disk (`tests/conftest.py`). The
+  not the rows. Since 2026-12-01 14:15Z run the shadow has it as well:
+  `[shadow] ledger persist declined (DiskFloorRefused...); held for retry`
+  each poll (fills kept in memory, landed when space returns) and, booted
+  under the floor, ONE `[shadow] start WAITING: ledger disk FULL` line
+  instead of a restart every 30 s. Tests never read the host's disk (`tests/conftest.py`). The
   03:30Z backup scans its staged copy before replacing a slot: `[backup]
   ... every block checksum verified in N s` is the nightly clean reading,
   `NOT PUBLISHED` (unit FAILED) means the LIVE file is torn and the slot

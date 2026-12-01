@@ -5678,6 +5678,67 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+261. **2026-11-30 08:35Z -> 2026-12-01 14:20Z -- "the host went down at
+    07:54:48Z" was the journal's last line, and the host was up for at
+    least five more hours** (class: an instrument's last reading taken as
+    its subject's last moment -- #235's rule, read backwards). Four status
+    entries, mistakes #258 and the 12-01 QA's reading carry `host down
+    07:54:48Z -> 22:05:03Z` (850 min). The evidence was one fact: no
+    journal has a line after 07:54:48Z. But the disk had been at zero
+    since 06:18Z, and a journald that cannot write stops recording
+    without the box stopping. What the box kept writing says so: the
+    stream left a zero-byte staged `data/.book_events-*.csv` each time
+    the cgroup killed it mid-staging -- 18 of them 06:49:07Z ..
+    12:51:12Z, 18.9-26.5 min apart (the 4G cap's fill time), 15 after the
+    journal's last line, and the two files dated after the reboot (23:41:36Z,
+    23:58:34Z) sit on the two kills the journal did record; the sibling's hourly alert job left zero-byte
+    temp files at 10:20Z, 11:12Z and 12:12Z and its backup a directory at
+    12:02:50Z; and the archive's own head, quoted in the 02:30Z entry
+    without anyone setting it beside the journal, was 08:22:30Z. Nothing
+    is dated between 12:51:12Z and the 22:04:55Z boot, and the kill due
+    ~13:12Z and the alert due 13:12Z left nothing: the host went down in
+    12:51Z-13:12Z, so it was down at most 9 h 14 min, not 14 h 10 min,
+    and for 4 h 57 min of the "outage" it was up at zero disk with the
+    stream dying every 21 minutes unrecorded (15 kills no digest
+    counted). The CAPTURE loss is the same either way (nothing could
+    land), which is why QA's 875.6 min of daemon downtime stands. Found
+    only because the orphaned staged files were listed with UTC mtimes
+    for an unrelated cleanup. **Rule: the end of a journal is the end of
+    the JOURNAL. Before writing when a host went down, read a second
+    witness that does not write through journald -- file mtimes under
+    `data/` and the neighbours' state directories (`TZ=UTC find -newermt
+    <last line> ! -newermt <boot>`), the archive's head -- and when the
+    disk was full at the last line, assume the journal died first.**
+
+260. **2026-12-01 10:00Z -- QA called a poly sweep the host powered off
+    under a completed enumeration** (class: a fix that reached the
+    recorded half of a failure and not the half the failure itself
+    prevents from being recorded -- #100's shape, in #255's own fix).
+    `poly swept universe not shrinking` printed `last completed sweep
+    2026-11-30 04:15Z enumerated 2907 markets vs prior-10d peak 19359`.
+    That run was 3.66 h and 4,000 of 19,268 markets in at its last
+    journal record, 07:54:48Z, and never closed: the host died under it
+    (later than that record, #261). #255 (11-29) had taught the check to leave out a
+    run the unit aborted, taking the aborted runs from `read_batch_runs`
+    -- which builds a run from systemd's failure result and `Consumed`
+    line. A run the HOST dies under gets neither: the manager that would
+    write them died too, and the journal shows a `Starting`, the run's own
+    lines, then the next boot's `-- Boot` marker. That parsed as no run at
+    all, so the same partial stats group #255 was written about voted
+    again two days later, and the batch-budget check's abort list was one
+    short. Fixed in the parser, where both readers get it: a boot marker
+    reached with a start still open is an abort ending at the run's last
+    record (`qa._reset_cut`; on the live journal it now returns `11-30
+    07:54Z after 3.66h` beside the 11-28 abort). Only the boot marker
+    counts -- a start followed by a start with nothing between can be a
+    journal line dropped on a full disk, and stays no run. The digest has
+    read this case since 11-14 (`CUT`, #195) from the job records; QA's
+    parser was never given it. **Rule: when a fix keys on a record the
+    supervisor writes about a death, ask what writes that record when the
+    supervisor is what died -- and look for the reader that already
+    answers it (here the digest's `CUT`) before calling the class
+    closed.**
+
 259. **2026-12-01 08:32Z -- a promote read through `| head -80` stopped
     before its restart step and said nothing** (class: a reader that can
     close the pipe of the script it is reading). `scripts/promote.sh
