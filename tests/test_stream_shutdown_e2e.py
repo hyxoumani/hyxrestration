@@ -63,6 +63,9 @@ import asyncio, sys
 from datetime import UTC, datetime
 from collector import streamd
 from hyxlab.streamstore import BookEvent, StreamStore
+# The child is a real process on the host's real disk: without this it
+# refuses every flush once the box is under the 1 GiB floor (#262).
+StreamStore.DISK_FLOOR_B = 0
 
 db, n = sys.argv[1], int(sys.argv[2])
 

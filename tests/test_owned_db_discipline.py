@@ -359,6 +359,9 @@ import sys, time
 sys.path.insert(0, {root!r})
 from datetime import UTC, datetime
 from hyxlab.streamstore import StreamStore, BookEvent
+# The child is a real process on the host's real disk: without this it
+# refuses every flush once the box is under the 1 GiB floor (#262).
+StreamStore.DISK_FLOOR_B = 0
 db, tag, cycles = sys.argv[1], sys.argv[2], int(sys.argv[3])
 # Cold start retries, because that is what the second copy really does:
 # `hyxlab-stream` is Restart=always, and an operator starting it by hand

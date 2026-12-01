@@ -389,12 +389,24 @@ def _venues_reachable(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _disk_floor_reads_a_roomy_disk(monkeypatch):
+def _disk_floor_reads_a_roomy_disk():
     """`hyxlab.diskfloor` reads the HOST's free space, and every writer of an
     archive now asks it first: on the shared disk this suite runs on (5 GB
     free on 2026-12-01, under the floor within hours) a test of a write would
     otherwise be a test of the neighbours. Tests of the floor itself override
-    this with their own reading."""
+    this with their own reading.
+
+    Set and restored BY HAND, not through `monkeypatch`: a dozen stream tests
+    call `monkeypatch.undo()`, which is wholesale and took this pin with it --
+    so the suite read the host after all and went red the hour the disk went
+    under the floor (2026-12-01 15:53Z, 15 failures, promote's gate shut
+    exactly when the full-disk fixes needed it; mistakes #262). A test that
+    overrides the reading through `monkeypatch` still restores to this one."""
     from hyxlab import diskfloor
 
-    monkeypatch.setattr(diskfloor, "fs_free_b", lambda _db: 1 << 40)
+    real = diskfloor.fs_free_b
+    diskfloor.fs_free_b = lambda _db: 1 << 40
+    try:
+        yield
+    finally:
+        diskfloor.fs_free_b = real
