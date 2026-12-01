@@ -983,7 +983,11 @@
   `hyxlab/lockid.py`, `git add -A` staged it unread and the promote
   restarted a 16.8 h stream run for whitespace (mistakes #197). Format
   and stage FILES, by name; read promote's output from the top
-  (`== what this promotion moves ==`), never through a `tail`.
+  (`== what this promotion moves ==`), never through a `tail` -- and
+  never through `head`, which closes the pipe and SIGPIPEs the script
+  before its restart step (12-01: `stable` moved, the stream stayed on
+  old code, no line said so; mistakes #259). Send it to a file, read the
+  file, then check each daemon's `ActiveEnterTimestamp`.
 - Two time windows on the stream archive are two queries (or a `UNION
   ALL` of two single-range selects), never one `OR`: DuckDB's zone maps
   prune a conjunction on `recv_ts` and do not prune a disjunction.

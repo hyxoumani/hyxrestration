@@ -5678,6 +5678,24 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+259. **2026-12-01 08:32Z -- a promote read through `| head -80` stopped
+    before its restart step and said nothing** (class: a reader that can
+    close the pipe of the script it is reading). `scripts/promote.sh
+    ... 2>&1 | head -80`: the suite's 44 progress lines used most of the
+    80, `head` exited at the third line of `== restart daemons whose
+    code moved ==`, and the script's next `echo` took SIGPIPE. `stable`
+    was fast-forwarded to d8089a1, the units verified, and
+    `hyxlab-stream` kept running the old flush with no line saying so --
+    the state promote's own ABORT text calls the expensive one. Found
+    because the next read was the unit's `ActiveEnterTimestamp`, not
+    the promote's output; the restart was then run by hand (08:32:41Z,
+    stop 13 s, 10 books shards connected by 08:32:58Z). #197 already
+    said "never through a `tail`"; `tail` only hides lines, `head` kills
+    the writer. **Rule: run promote.sh with its output to a FILE (or
+    unpiped) and read the file; after any promote, read each daemon's
+    `ActiveEnterTimestamp` against the promote's clock before writing
+    that it restarted.**
+
 258. **2026-12-01 02:18Z -- every `journalctl --user` read in the digest and
     in QA was empty for a box that was logging every second** (class: a
     read pinned to one FILE of a store, where the question was about the
