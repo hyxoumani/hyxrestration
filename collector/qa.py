@@ -37,6 +37,7 @@ from collector.rawframes import RETAIN_DAYS as RAW_RETAIN_DAYS
 from collector.rawframes import held_day_dirs as raw_held_day_dirs
 from collector.venues import alfred, iem
 from hyxlab.atomicio import write_text_atomic
+from hyxlab.journalscope import user_scope
 from hyxlab.reportdir import shared_reports
 from hyxlab.shadowruns import latest_complete_run, run_completed_at
 from hyxlab.store import (
@@ -3981,16 +3982,19 @@ def journal_skip_exits(hours: float = 24.0, unit: str = COLLECT_UNIT) -> int | N
         p = subprocess.run(
             [
                 "journalctl",
-                "--user",
-                "-u",
-                unit,
-                "--since",
-                f"{hours:g} hours ago",
-                "--grep",
-                r"Main process exited",
-                "-o",
-                "cat",
-                "--output-fields=MESSAGE",
+                *user_scope(
+                    [
+                        "-u",
+                        unit,
+                        "--since",
+                        f"{hours:g} hours ago",
+                        "--grep",
+                        r"Main process exited",
+                        "-o",
+                        "cat",
+                        "--output-fields=MESSAGE",
+                    ]
+                ),
             ],
             capture_output=True,
             text=True,
@@ -4755,15 +4759,18 @@ def _journal(unit: str | None, since: datetime, until: datetime) -> str | None:
         p = subprocess.run(
             [
                 "journalctl",
-                "--user",
-                *(() if unit is None else ("-u", unit)),
-                "--since",
-                since.strftime("%Y-%m-%d %H:%M:%S UTC"),
-                "--until",
-                until.strftime("%Y-%m-%d %H:%M:%S UTC"),
-                "-o",
-                "short-iso",
-                "--no-pager",
+                *user_scope(
+                    [
+                        *(() if unit is None else ("-u", unit)),
+                        "--since",
+                        since.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                        "--until",
+                        until.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                        "-o",
+                        "short-iso",
+                        "--no-pager",
+                    ]
+                ),
             ],
             capture_output=True,
             text=True,

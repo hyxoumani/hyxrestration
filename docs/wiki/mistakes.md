@@ -5678,6 +5678,80 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+258. **2026-12-01 02:18Z -- every `journalctl --user` read in the digest and
+    in QA was empty for a box that was logging every second** (class: a
+    read pinned to one FILE of a store, where the question was about the
+    store). `journalctl --user` reads `user-<uid>*.journal`, and journald
+    splits a user's lines into that file only while the persistent
+    journal is open. The host booted 2026-11-30 22:05:03Z on the disk at
+    zero: `systemd-journald: Failed to open system journal: No space left
+    on device`. It recorded on into the runtime journal under `/run`
+    (volatile, one `system.journal`, no per-user split), and stayed there
+    after the user freed 13 GB at ~00:00Z. Every user unit's output was
+    in the journal; twelve call sites (`collector.health` x7,
+    `collector.qa` x2, three tools) asked the one file that had stopped
+    at 07:54:48Z. The 02:15Z digest printed the stream's witness as
+    `JOURNAL SILENT ... 07:54:47Z -> 02:15:04Z (1100.3 min)` on a daemon
+    with 88 stats lines in that span, `25 unit failures in the last 24h`
+    for 71, the stream's kills as 3 for 5, SHADOWHOLD `unit down, or the
+    journal rotated`, KALSHI429 32 for 61, and no line at all for the
+    second full-disk episode (22:05Z-23:59:49Z: collector 5 x exit 1,
+    breadth 11, shadow 28 restarts, ENOSPC 567 lines not 329). **Cost:
+    one digest read wrong at the top of a run, caught in its first ten
+    minutes because the ENOSPC row's witness clause contradicted the
+    stream's own `up since 2.3h`; the 10:00Z QA would have read 26 h of
+    silence as its evidence.** Fixed: `hyxlab.journalscope.user_scope`
+    builds the same match without the file restriction (`-u X` ->
+    `--user-unit=X`, a unit-less read -> `_UID=<uid>`); seven argv shapes
+    compared against the `--user` form on 11-29 08:00Z..11-30 07:30Z,
+    where both can read: byte-identical, 0 to 17,913 lines.
+    `tests/test_journal_scope.py` forbids `"--user"` in a journalctl argv
+    and enumerates the four reads that are about a SYSTEM source by
+    function name; red against a diffed mutant. NOT fixed, and not a
+    pass's to fix: the journal since 22:05Z is in RAM (51 MB of a 1.2 G
+    cap) and dies with the next reboot until root runs `journalctl
+    --flush` (or journald restarts with room). **Rule: when a tool offers
+    a flag that names WHERE to look, ask what decides that a record lands
+    there, and whether the failure you are instrumenting is one of the
+    things that moves it. And a witness that says "silent" about a unit
+    the manager says is up is a finding about the witness.**
+
+257. **2026-11-30 06:18Z -- "a full disk leaves the archive readable and
+    atomic" was rehearsed on tmpfs and is false on btrfs** (class: a
+    rehearsal on a stand-in for the resource whose failure mode was the
+    subject). A DuckDB checkpoint rewrites a whole 256 KiB metadata block
+    to fill its free 4,088-byte sub-blocks; the 06:18:27Z one on
+    `data/hyxlab.duckdb` ran out of disk mid-block and left block 37167
+    with the checksum page of one version and sub-blocks 39/42 of
+    another. All 62 in-use sub-blocks were byte-identical to the 03:30Z
+    slot, and the failed checksum still made `trades`, `candles`,
+    `snapshots`, `poly_prices`, `breadth_snapshots` and
+    `poly_market_stats` unreadable and every writer fail (the Kalshi
+    sweep's five `archive busy` skips were this error). **Cost: no row;
+    2 h of a run, and every writer of the archive failing until the 8
+    bytes were rewritten at 08:31:03Z under `data/writer.lock`** -- after
+    the same 8 bytes on a reflink clone and a full read of all 20 tables
+    (0 errors, `trades` 1,042,278,707). `scripts/blockscan.py` is the raw
+    scan (no attach, 42.8 GB in 29-43 s). The second zero (11-30
+    22:05Z-23:59Z, with a reboot inside it) tore nothing: all three
+    archives scan 0 mismatches at 02:17-02:23Z 12-01 (`hyxstream`
+    1,915,457 blocks in 372 s). Fixed 12-01: `hyxlab.diskfloor` refuses a
+    write burst under 1 GiB free BEFORE the attach, as an
+    `OSError(ENOSPC)` every existing full-disk reader already keys on
+    (`sweep.writer_burst`: the Kalshi sweep, breadth, reconcile, backfill
+    and the repair tools; `poly_sweep._flush`), and the poly sweep, which
+    had no stop and enumerated 3.6 h past 1,358 refused flushes, now
+    waits for 2 GB as the Kalshi sweep does and exits 75 when it does not
+    come back (`disk_full_stop`). 11 tests, three diffed mutants red.
+    Still owed: the 5-minute collector's cycle and the stream daemon's
+    flush write under no floor; a test for the scanner; a QA check that
+    scans the newest backup slot (the 03:30Z backup copies a torn file
+    over a good slot without a word). **Rule: a
+    failure rehearsed on a different filesystem is a rehearsal of that
+    filesystem; and "atomic" is a claim about one write, never about a
+    block rewritten in place. Free a full disk in one large step: every
+    megabyte dribbled back is a write started at the edge.**
+
 256. **2026-11-29 15:09Z -- a sweep that ran long because the host was off
     at its slot was filed as a stale budget for a week** (class: a
     certification written for one cause of a backlog, where the backlog

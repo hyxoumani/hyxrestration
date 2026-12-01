@@ -34,7 +34,9 @@ import requests
 
 from collector.netwait import OutagePause
 from collector.stmtcost import StatementCost
+from collector.sweep import ABORT_CONSEC_DISK_FULL, is_disk_full, wait_for_space
 from collector.venues import polymarket as poly
+from hyxlab.diskfloor import refuse_below_floor
 from hyxlab.lockid import instance_lock_or_reason, note_holder
 from hyxlab.store import (
     attach_wait_block,
@@ -144,6 +146,9 @@ def _flush(db: str, batch: dict) -> None:
             lock_s[0] = time.monotonic() - t_l
             batch["lock_wait_s"] = batch.get("lock_wait_s", 0.0) + lock_s[0]
             note_holder(LOCK_FILE)
+            # Refused BEFORE the attach when the disk is under the floor: the
+            # kernel's own refusal lands mid-checkpoint (mistakes #257).
+            refuse_below_floor(db)
             store = _step(spent, "open", lambda: _open(db))
             cost = StatementCost.attach(store)
             try:
@@ -194,6 +199,43 @@ def _flush(db: str, batch: dict) -> None:
             print(line, flush=True)
     batch["infos"], batch["stats"], batch["prices"], batch["trades"] = [], [], [], []
     batch["tail_stops"], batch["swept"] = [], []
+
+
+def disk_full_stop(db: str, totals: dict, consec: int, *, wait=None) -> None:
+    """A flush the disk refused: wait for space as the Kalshi sweep does, and
+    END the run when it does not come back.
+
+    Until 2026-12-01 this sweep had no such stop. On 2026-11-30 it enumerated
+    for 3.6 h on a disk at zero with `144921 prices, 93059 trades` frozen and
+    1,358 `flush failed, batch held` lines, each one a write attempted at the
+    edge of ENOSPC against the file the 5-minute collector shares -- the
+    condition that tore a metadata block of it at 06:18:27Z (mistakes #257).
+    The batch is held, never dropped: the next flush retries it, and a run
+    that exits here re-reads the same tokens from their watermarks tomorrow.
+    Exit 75 so the unit files it as a failure with this line as its last.
+    """
+    totals["disk_full_skips"] = totals.get("disk_full_skips", 0) + 1
+    print("[poly] flush SKIPPED: archive disk FULL; batch held, waiting for space", flush=True)
+    back, waited, free_b = (wait or wait_for_space)(db)  # resolved at call time
+    totals["disk_full_wait_s"] = round(totals.get("disk_full_wait_s", 0.0) + waited, 1)
+    if back and consec < ABORT_CONSEC_DISK_FULL:
+        print(
+            f"[poly] disk has {free_b / 1e9:.1f} GB free again after {waited:.0f}s; continuing",
+            flush=True,
+        )
+        return
+    why = (
+        f"{consec} consecutive flushes refused with {free_b / 1e9:.1f} GB reading free"
+        if back
+        else f"no space back after {waited:.0f}s ({free_b / 1e9:.1f} GB free)"
+    )
+    print(
+        f"[poly] ABORT: the archive's disk is FULL -- {why}; watermarks intact,"
+        f" next run resumes ({totals['disk_full_skips']} full-disk skip(s),"
+        f" {totals['disk_full_wait_s']:.0f}s waited)",
+        flush=True,
+    )
+    sys.exit(75)
 
 
 #: Markets between progress lines; also the window the trailing rate is read over.
@@ -492,6 +534,7 @@ def sweep(
         for k in ("open", "closed_fetched", "closed_skipped")
     }
     flush_s = 0.0
+    consec_disk_full = 0
     # `errors` alone cannot say WHAT failed: 23 days of journal carry 107
     # HTTPError and 4 ConnectionError under one integer. Keyed by class, a
     # rising total is actionable without a journal scrape.
@@ -584,10 +627,14 @@ def sweep(
             t_f = time.monotonic()
             try:
                 _flush(db, batch)
+                consec_disk_full = 0
             except Exception as exc:  # batch is cleared only on success
                 totals["errors"] += 1
                 error_classes["flush"] = error_classes.get("flush", 0) + 1
                 print(f"[poly] flush failed, batch held: {str(exc)[:80]}", flush=True)
+                if is_disk_full(exc):
+                    consec_disk_full += 1
+                    disk_full_stop(db, totals, consec_disk_full)
             flush_s += time.monotonic() - t_f
         if (i + 1) % PROGRESS_EVERY == 0:
             now_m = time.monotonic()

@@ -121,6 +121,7 @@ from collector.qa import (
 from collector.qa import QA_RUN_CHECK as QA_UNREAD_CHECK
 from collector.qa import STATE as QA_STATE
 from hyxlab import lagledger
+from hyxlab.journalscope import user_scope
 
 REPO = Path(__file__).resolve().parent.parent
 UNIT_DIR = REPO / "scripts/systemd"
@@ -5061,23 +5062,26 @@ def read_unit_failures(units: set[str], hours: int = FAILURE_WINDOW_H) -> list[U
         proc = subprocess.run(
             [
                 "journalctl",
-                "--user",
-                "--no-pager",
-                "--since",
-                f"-{hours}h",
-                f"MESSAGE_ID={UNIT_FAILURE_MESSAGE_ID}",
-                # Same field twice is an OR in journalctl: the exit record
-                # that carries the status (see UNIT_EXIT_MESSAGE_ID).
-                f"MESSAGE_ID={UNIT_EXIT_MESSAGE_ID}",
-                "-o",
-                "json",
-                # MESSAGE_ID is in this list even though it is also the server-side
-                # match, and that is not redundancy: `--output-fields` restricts
-                # what comes BACK, so omitting it makes every record arrive with
-                # the field the parser keys on absent, and the section silently
-                # reports a clean box. Caught here 2026-09-08 by a "0 failures"
-                # against five that had just been measured by hand.
-                "--output-fields=MESSAGE_ID,USER_UNIT,MESSAGE,__REALTIME_TIMESTAMP,USER_INVOCATION_ID,EXIT_CODE,EXIT_STATUS",
+                *user_scope(
+                    [
+                        "--no-pager",
+                        "--since",
+                        f"-{hours}h",
+                        f"MESSAGE_ID={UNIT_FAILURE_MESSAGE_ID}",
+                        # Same field twice is an OR in journalctl: the exit record
+                        # that carries the status (see UNIT_EXIT_MESSAGE_ID).
+                        f"MESSAGE_ID={UNIT_EXIT_MESSAGE_ID}",
+                        "-o",
+                        "json",
+                        # MESSAGE_ID is in this list even though it is also the server-side
+                        # match, and that is not redundancy: `--output-fields` restricts
+                        # what comes BACK, so omitting it makes every record arrive with
+                        # the field the parser keys on absent, and the section silently
+                        # reports a clean box. Caught here 2026-09-08 by a "0 failures"
+                        # against five that had just been measured by hand.
+                        "--output-fields=MESSAGE_ID,USER_UNIT,MESSAGE,__REALTIME_TIMESTAMP,USER_INVOCATION_ID,EXIT_CODE,EXIT_STATUS",
+                    ]
+                ),
             ],
             capture_output=True,
             text=True,
@@ -5150,12 +5154,15 @@ def read_failure_causes(failures: list[UnitFailure]) -> dict[str, tuple[datetime
             proc = subprocess.run(
                 [
                     "journalctl",
-                    "--user",
-                    "--no-pager",
-                    f"_SYSTEMD_INVOCATION_ID={f.invocation}",
-                    "-o",
-                    "json",
-                    "--output-fields=MESSAGE,_PID,__REALTIME_TIMESTAMP",
+                    *user_scope(
+                        [
+                            "--no-pager",
+                            f"_SYSTEMD_INVOCATION_ID={f.invocation}",
+                            "-o",
+                            "json",
+                            "--output-fields=MESSAGE,_PID,__REALTIME_TIMESTAMP",
+                        ]
+                    ),
                 ],
                 capture_output=True,
                 text=True,
@@ -5248,16 +5255,19 @@ def read_unit_jobs(units: set[str], hours: int = FAILURE_WINDOW_H) -> list[UnitJ
         proc = subprocess.run(
             [
                 "journalctl",
-                "--user",
-                "--no-pager",
-                "--since",
-                f"-{hours}h",
-                f"MESSAGE_ID={UNIT_JOB_START_MESSAGE_ID}",
-                f"MESSAGE_ID={UNIT_JOB_DONE_MESSAGE_ID}",
-                f"MESSAGE_ID={UNIT_FAILURE_MESSAGE_ID}",
-                "-o",
-                "json",
-                "--output-fields=MESSAGE_ID,USER_UNIT,__REALTIME_TIMESTAMP,USER_INVOCATION_ID,JOB_RESULT,_BOOT_ID",
+                *user_scope(
+                    [
+                        "--no-pager",
+                        "--since",
+                        f"-{hours}h",
+                        f"MESSAGE_ID={UNIT_JOB_START_MESSAGE_ID}",
+                        f"MESSAGE_ID={UNIT_JOB_DONE_MESSAGE_ID}",
+                        f"MESSAGE_ID={UNIT_FAILURE_MESSAGE_ID}",
+                        "-o",
+                        "json",
+                        "--output-fields=MESSAGE_ID,USER_UNIT,__REALTIME_TIMESTAMP,USER_INVOCATION_ID,JOB_RESULT,_BOOT_ID",
+                    ]
+                ),
             ],
             capture_output=True,
             text=True,
@@ -5580,14 +5590,17 @@ def read_kalshi_429(hours: int = KALSHI_429_WINDOW_H) -> dict[str, int] | None:
         proc = subprocess.run(
             [
                 "journalctl",
-                "--user",
-                "--no-pager",
-                "--since",
-                f"-{hours}h",
-                "--grep=HTTP 429",
-                "-o",
-                "json",
-                "--output-fields=MESSAGE,_SYSTEMD_USER_UNIT",
+                *user_scope(
+                    [
+                        "--no-pager",
+                        "--since",
+                        f"-{hours}h",
+                        "--grep=HTTP 429",
+                        "-o",
+                        "json",
+                        "--output-fields=MESSAGE,_SYSTEMD_USER_UNIT",
+                    ]
+                ),
             ],
             capture_output=True,
             text=True,
@@ -5792,7 +5805,7 @@ def parse_sibling_trace_hourly(lines, since_ts: float) -> dict[str, tuple[int, i
 def _journal_hourly(args: list[str], hours: int) -> str | None:
     try:
         proc = subprocess.run(
-            ["journalctl", "--user", "--no-pager", "--since", f"-{hours}h", *args],
+            ["journalctl", "--no-pager", "--since", f"-{hours}h", *user_scope(args)],
             capture_output=True,
             text=True,
             timeout=120,
@@ -6085,11 +6098,14 @@ def journal_floor() -> datetime | None:
         proc = subprocess.Popen(
             [
                 "journalctl",
-                "--user",
-                "--no-pager",
-                "-o",
-                "json",
-                "--output-fields=__REALTIME_TIMESTAMP",
+                *user_scope(
+                    [
+                        "--no-pager",
+                        "-o",
+                        "json",
+                        "--output-fields=__REALTIME_TIMESTAMP",
+                    ]
+                ),
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

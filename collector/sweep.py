@@ -37,6 +37,7 @@ import requests
 from collector.netwait import OutagePause
 from collector.stmtcost import StatementCost
 from collector.venues import kalshi
+from hyxlab.diskfloor import refuse_below_floor
 from hyxlab.lockid import describe_holder, instance_lock_or_reason, note_holder
 from hyxlab.store import (
     Store,
@@ -643,6 +644,10 @@ def writer_burst(db: str, lock_file: str | None = None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         _note_lock_wait(lock_file, time.monotonic() - t_lock)
         note_holder(lock_file)  # name the holder BEFORE open_retry can spin for 300s
+        # Before the attach: a burst that starts under the floor ends in a
+        # checkpoint the kernel may cut mid-block (mistakes #257). Raising
+        # here closes `lock`, which releases the flock.
+        refuse_below_floor(db)
         # readers (QA/doctor/backtest) don't take the flock, so the open
         # can still lose to one — hence the widened budget above.
         #

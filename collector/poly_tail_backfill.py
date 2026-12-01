@@ -45,6 +45,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from collector.sweep import writer_burst
+from hyxlab.journalscope import user_scope
 from hyxlab.store import attach_wait_block, attach_wait_line, held_open, reset_attach_waits
 
 DEFAULT_UNIT = "hyxlab-poly-sweep"
@@ -62,7 +63,7 @@ STOP_LINE = re.compile(
 
 def read_journal(unit: str = DEFAULT_UNIT) -> str:
     return subprocess.run(
-        ["journalctl", "--user", "-u", unit, "-o", "short-iso", "--no-pager"],
+        ["journalctl", *user_scope(["-u", unit]), "-o", "short-iso", "--no-pager"],
         capture_output=True,
         text=True,
         check=True,

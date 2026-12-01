@@ -49,6 +49,7 @@ from pathlib import Path
 
 from collector.poly_tail_backfill import resolve_prefixes
 from collector.sweep import writer_burst
+from hyxlab.journalscope import user_scope
 from hyxlab.store import attach_wait_block, attach_wait_line, held_open, reset_attach_waits
 
 DEFAULT_UNIT = "hyxlab-poly-sweep"
@@ -72,16 +73,19 @@ def read_journal(unit: str, since: str, until: str) -> str:
     return subprocess.run(
         [
             "journalctl",
-            "--user",
-            "-u",
-            unit,
-            "-o",
-            "short-iso",
-            "--no-pager",
-            "--since",
-            f"{since} UTC",
-            "--until",
-            f"{until} UTC",
+            *user_scope(
+                [
+                    "-u",
+                    unit,
+                    "-o",
+                    "short-iso",
+                    "--no-pager",
+                    "--since",
+                    f"{since} UTC",
+                    "--until",
+                    f"{until} UTC",
+                ]
+            ),
         ],
         capture_output=True,
         text=True,

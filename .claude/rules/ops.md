@@ -825,7 +825,7 @@
   -- never difference raw-frame bytes by hand across days (`du`, `ls`)
   without the ledger, and a free-space
   series that goes flat while that job has a backlog is the job, not the
-  burn stopping (`journalctl --user -g raw_frames_recompress_d1`).
+  burn stopping (`journalctl _UID=1000 -g raw_frames_recompress_d1`).
   The burn's SPLIT is the digest's `RAWFRAMES` line (newest complete day by
   channel vs the median of the 7 before it, `STEP` over +50%; the running
   day's closed hours vs the same hour files 1 d and 7 d back): the 11-07
@@ -1189,3 +1189,24 @@
   NetworkManager's `CONNECTED_SITE/LOCAL` blips flip the default route to
   WiFi for 3-51 s and back; 34 of 38 in 72 h cost no timeout -- do not
   re-trace the flip as a cause.
+- Read a user unit's journal as `journalctl --user-unit=X` (no unit:
+  `_UID=1000`), never `journalctl --user`: that flag reads only
+  `user-1000*.journal`, which journald fills only while the persistent
+  journal is open. Booted on a full disk (11-30 22:05:03Z, `Failed to open
+  system journal: No space left on device`) it records every user unit into
+  the runtime journal under `/run` and `--user` prints `-- No entries --`
+  for a box that is logging (mistakes #258; in code,
+  `hyxlab.journalscope.user_scope`). While `ls /run/log/journal/*/` shows a
+  growing `system.journal`, the journal since boot is RAM and dies at the
+  next reboot: `sudo journalctl --flush` is the USER's.
+- A full disk can TEAR a DuckDB file on btrfs: a checkpoint rewrites a
+  256 KiB metadata block in place and ENOSPC mid-block leaves a checksum
+  that fails over intact data (11-30 06:18:27Z, six tables of
+  `hyxlab.duckdb` unreadable; mistakes #257). After any stretch at zero run
+  `hyxrestration-stable/.venv/bin/python scripts/blockscan.py data/<file>`
+  on all three archives (raw read, no attach, 500 GB in ~6 min) BEFORE
+  attaching anything; the repair recipe is in that script's docstring.
+  Since 2026-12-01 `hyxlab.diskfloor` refuses a write burst under 1 GiB
+  free before it attaches (`[sweep] ... SKIPPED: archive disk FULL`,
+  `[poly] flush SKIPPED: archive disk FULL` then `ABORT`, exit 75); the
+  5-minute collector and the stream's flush have no floor yet.
