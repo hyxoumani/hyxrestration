@@ -1203,10 +1203,15 @@
   256 KiB metadata block in place and ENOSPC mid-block leaves a checksum
   that fails over intact data (11-30 06:18:27Z, six tables of
   `hyxlab.duckdb` unreadable; mistakes #257). After any stretch at zero run
-  `hyxrestration-stable/.venv/bin/python scripts/blockscan.py data/<file>`
+  `hyxrestration-stable/.venv/bin/python -m hyxlab.blockscan data/<file>`
   on all three archives (raw read, no attach, 500 GB in ~6 min) BEFORE
   attaching anything; the repair recipe is in that script's docstring.
   Since 2026-12-01 `hyxlab.diskfloor` refuses a write burst under 1 GiB
   free before it attaches (`[sweep] ... SKIPPED: archive disk FULL`,
   `[poly] flush SKIPPED: archive disk FULL` then `ABORT`, exit 75); the
-  5-minute collector and the stream's flush have no floor yet.
+  5-minute collector and the stream's flush have no floor yet. The
+  03:30Z backup scans its staged copy before replacing a slot: `[backup]
+  ... every block checksum verified in N s` is the nightly clean reading,
+  `NOT PUBLISHED` (unit FAILED) means the LIVE file is torn and the slot
+  still holds the last good copy -- do not re-run the backup, scan and
+  repair the live file first.

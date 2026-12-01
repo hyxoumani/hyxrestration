@@ -5744,9 +5744,16 @@ Format: what happened → root cause → error type → prevention tier
     waits for 2 GB as the Kalshi sweep does and exits 75 when it does not
     come back (`disk_full_stop`). 11 tests, three diffed mutants red.
     Still owed: the 5-minute collector's cycle and the stream daemon's
-    flush write under no floor; a test for the scanner; a QA check that
-    scans the newest backup slot (the 03:30Z backup copies a torn file
-    over a good slot without a word). **Rule: a
+    flush write under no floor. And the backup: `collector.backup`
+    copied whatever the live file was over the same weekday's slot, so a
+    tear nobody noticed would have replaced every good copy of itself
+    inside a week with a clean journal line each night. It now scans the
+    STAGED copy after the hold is released (`hyxlab.blockscan`, moved
+    from `scripts/`; ~30 s for `hyxlab`, ~6 min for `hyxstream`, no lock
+    held) and on any mismatch prints `NOT PUBLISHED`, leaves the slot as
+    it was and fails the unit. 9 tests: the scan's two numbers and
+    location are the ones DuckDB prints for the same block; the guard red
+    against a diffed mutant. **Rule: a
     failure rehearsed on a different filesystem is a rehearsal of that
     filesystem; and "atomic" is a claim about one write, never about a
     block rewritten in place. Free a full disk in one large step: every

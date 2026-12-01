@@ -73,6 +73,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import sys
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -159,7 +160,23 @@ def enclosing_git_worktree(path: Path, ceiling: Path | None = None) -> Path | No
     return None
 
 
-def backup_one(src: str | Path, dest_dir: Path, retries: int = 30) -> BackupResult | None:
+class TornSource(RuntimeError):
+    """The staged copy fails block checksums; nothing was published."""
+
+    def __init__(self, src: Path, out: Path, bad: list[tuple[int, int, int]]):
+        self.src, self.out, self.bad = src, out, bad
+        super().__init__(f"{src}: {len(bad)} block(s) fail their checksum")
+
+
+def backup_one(
+    src: str | Path, dest_dir: Path, retries: int = 30, verify=None
+) -> BackupResult | None:
+    """`verify(stage) -> [(block_id, stored, computed), ...]` runs on the
+    staged copy AFTER the hold is released and BEFORE the slot is replaced.
+    A non-empty answer raises `TornSource` and leaves the slot as it was:
+    until 2026-12-01 a file the full disk had torn (mistakes #257) would
+    have been copied over the last good copy of itself, on time and with a
+    clean journal line, and seven days later every slot would be the tear."""
     src = Path(src)
     if not src.exists():
         return None
@@ -201,6 +218,17 @@ def backup_one(src: str | Path, dest_dir: Path, retries: int = 30) -> BackupResu
     hold_s = 0.0 if held is None else held
 
     # The archive is free from here down: everything below reads the stage.
+    if verify is not None:
+        try:
+            bad = verify(stage)
+        except BaseException:
+            stage.unlink(missing_ok=True)
+            stage_wal.unlink(missing_ok=True)
+            raise
+        if bad:
+            stage.unlink(missing_ok=True)
+            stage_wal.unlink(missing_ok=True)
+            raise TornSource(src, out, list(bad))
     off_device = not _same_device(stage, dest_dir)
     # `out` is day-named and overwritten weekly, so the WAL an older run
     # published may still sit beside it -- and DuckDB replays a foreign WAL
@@ -255,8 +283,33 @@ def main() -> None:
             flush=True,
         )
     reset_attach_waits()
+    # numpy, so imported here: `collector.qa` imports this module for
+    # `backup_one` alone and must not need it.
+    from hyxlab.blockscan import BLOCK, HEADERS, scan
+
+    torn = 0
     for db in DBS:
-        res = backup_one(db, dest)
+        t_v = [0.0]
+
+        def verify(stage: Path, _t=t_v) -> list:
+            r = scan(str(stage))
+            _t[0] = r["wall_s"]
+            return r["bad"]
+
+        try:
+            res = backup_one(db, dest, verify=verify)
+        except TornSource as e:
+            torn += 1
+            bid, stored, calc = e.bad[0]
+            print(
+                f"[backup] {db}: NOT PUBLISHED -- {len(e.bad)} block(s) of the staged copy"
+                f" fail their checksum (first: block {bid} at location"
+                f" {HEADERS + bid * BLOCK}, stored {stored}, computed {calc});"
+                f" {e.out} keeps its previous copy. Scan the live file:"
+                f" python -m hyxlab.blockscan {db} (mistakes #257)",
+                flush=True,
+            )
+            continue
         if res is None:
             print(f"[backup] {db}: missing, skipped", flush=True)
             continue
@@ -264,7 +317,8 @@ def main() -> None:
         leg = "off-device transfer" if res.off_device else "same-device rename"
         print(
             f"[backup] {db} -> {res.path} ({mb:.0f} MB,"
-            f" hold {res.hold_s:.1f}s, total {res.total_s:.1f}s, {leg})",
+            f" hold {res.hold_s:.1f}s, total {res.total_s:.1f}s, {leg};"
+            f" every block checksum verified in {t_v[0]:.1f}s)",
             flush=True,
         )
         # The ledger's reading of the same hold, db-scoped (three files are
@@ -277,6 +331,8 @@ def main() -> None:
                 f" is not reflinking on this filesystem",
                 flush=True,
             )
+    if torn:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
