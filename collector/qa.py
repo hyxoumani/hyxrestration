@@ -30,7 +30,7 @@ from zoneinfo import ZoneInfo
 
 import duckdb
 
-from collector import rawsizes
+from collector import rawsizes, spool
 from collector.backup import DBS, backup_one
 from collector.poly_sweep import TAIL_STOP_CLASSES
 from collector.rawframes import RETAIN_DAYS as RAW_RETAIN_DAYS
@@ -4039,7 +4039,7 @@ def qa_collect_spool(
       stuck    the oldest spooled cycle is older than
                COLLECT_SPOOL_STALE_H -- nothing is draining, and the cap
                will start dropping cycles
-      dropped  the spool hit MAX_FILES and threw the oldest away
+      dropped  the spool hit its cap and threw the oldest away
       bad      a payload could not be decoded against the live models and
                was quarantined (see collector/spool.py on why a partial
                apply is not offered)
@@ -4089,7 +4089,8 @@ def qa_collect_spool(
                 skips += 1
 
     d = Path(spool_dir)
-    pending = sorted(d.glob("cycle-*.json")) if d.is_dir() else []
+    # The spool's own listing: it names every payload form the drain reads.
+    pending = spool.spooled(spool_dir)
     quarantined = sorted(d.glob("*.bad")) if d.is_dir() else []
     oldest_age_h = None
     if pending:

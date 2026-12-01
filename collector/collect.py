@@ -541,7 +541,7 @@ def main() -> None:
         # Under the disk floor the archive is not attached at all: the
         # kernel's own refusal lands mid-checkpoint and tore this very file
         # on 2026-11-30 (mistakes #257). The cycle is spooled like any other
-        # skip (~1.8 MB, capped at MAX_FILES; a spool the disk refuses says
+        # skip (~0.1 MB gzipped, capped at a day; a spool the disk refuses says
         # so and loses only this cycle), and the line still carries the three
         # host fields the digest reads from this unit -- a full disk is when
         # HOSTFS most needs its 5-minute sample.

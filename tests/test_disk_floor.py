@@ -229,7 +229,7 @@ def test_collector_under_the_floor_spools_the_cycle_and_never_attaches(
     assert code == 75  # a skip like any other: qa_collect_skips counts it
     files = spool.spooled(str(tmp_path / "data/collect_spool"))
     assert len(files) == 1
-    got = spool.decode_cycle(json.loads(files[0].read_text()))
+    got = spool.decode_cycle(spool.read_payload(files[0]))
     assert [s.market_id for s in got["kalshi_snaps"]] == ["LIVE"]
     rec = json.loads((tmp_path / "data/collect_skips.jsonl").read_text().splitlines()[-1])
     assert rec["reason"] == collect.DISK_FULL_REASON
