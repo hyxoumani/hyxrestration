@@ -756,6 +756,136 @@ def test_a_capped_episode_a_restart_interrupted_still_fails(tmp_path):
 
 
 # --------------------------------------------------------------------------
+# the buffer that died with the daemon (2026-12-02, mistakes #266)
+#
+# A killed daemon writes nothing: no `closed`, no handoff. What is on disk is
+# its newest 300 s heartbeat and then the next boot's `armed`. The verdict was
+# on `spilled` alone, so the 2026-12-01 full-disk outage -- 26 cgroup kills,
+# 5.2M-7.7M rows held at each last heartbeat, `spilled` 0 throughout because
+# under the disk floor the buffer is deliberately not spilled -- printed PASS.
+# --------------------------------------------------------------------------
+
+
+# The witness is 0 in the death fixtures on purpose: it counts failed flushes
+# SINCE THE EPOCH, and the epoch is the boot that followed the kill.
+
+
+def _heartbeats(started: datetime, *peaks: int) -> list[dict]:
+    """The records a stall of `len(peaks) * 300` s leaves when nothing ends
+    it: one plain `open` heartbeat per 300 s, the buffer growing under each."""
+    return [_ep(started, 300.0 * (i + 1), state="open", peak=peak) for i, peak in enumerate(peaks)]
+
+
+def test_an_episode_the_daemon_died_inside_fails_with_the_rows_it_held(tmp_path):
+    path = _ledger(
+        tmp_path,
+        *_heartbeats(T0, 1_700_000, 4_000_000, 6_600_000),
+        _armed(T0 + timedelta(minutes=18)),
+    )
+    failed, _, out = _run_check(path=path, journal_fails=0, now=NOW)
+    assert failed == {"streamd flush stalls stay inside the buffer"}, out
+    assert "1 episode(s) ended in the daemon's DEATH with no handoff" in out
+    # The LAST heartbeat's count, once -- not the sum of the heartbeats.
+    assert "at least 6600000 buffered row(s) died with it" in out
+
+
+def test_every_death_in_the_window_is_counted_and_the_rows_summed(tmp_path):
+    """The outage's shape: kill, boot, stall again, kill."""
+    second = T0 + timedelta(minutes=20)
+    path = _ledger(
+        tmp_path,
+        *_heartbeats(T0, 2_000_000, 5_000_000),
+        _armed(T0 + timedelta(minutes=19)),
+        *_heartbeats(second, 3_000_000, 7_000_000),
+        _armed(second + timedelta(minutes=19)),
+    )
+    failed, _, out = _run_check(path=path, journal_fails=0, now=NOW)
+    assert failed, out
+    assert "2 episode(s) ended in the daemon's DEATH" in out
+    assert "at least 12000000 buffered row(s)" in out
+    assert f"{T0.isoformat()[:16]}Z..{second.isoformat()[:16]}Z" in out
+
+
+def test_an_open_episode_with_no_restart_after_it_is_not_a_death(tmp_path):
+    """A plain heartbeat with no later start is a stall that may simply still
+    be running: the daemon that wrote it has not been replaced."""
+    path = _ledger(
+        tmp_path,
+        _armed(T0 - timedelta(hours=1)),
+        *_heartbeats(T0, 100_000, 180_000),
+    )
+    failed, skipped, out = _run_check(path=path, journal_fails=41, now=NOW)
+    assert not failed and not skipped, out
+    assert "1 never recorded an end (0 with the daemon dead inside it" in out
+    assert "1 with no restart after it)" in out
+
+
+def test_a_stall_that_closed_before_the_restart_is_not_a_death(tmp_path):
+    """Heartbeats, then the flush landed, then a restart: the reader keeps the
+    longest record per episode and that one is `closed`."""
+    path = _ledger(
+        tmp_path,
+        *_heartbeats(T0, 100_000, 180_000),
+        _ep(T0, 700.0, peak=200_000),
+        _armed(T0 + timedelta(minutes=30)),
+    )
+    failed, skipped, out = _run_check(path=path, journal_fails=0, now=NOW)
+    assert not failed and not skipped, out
+    assert "never recorded an end" not in out
+
+
+def test_a_shutdown_that_wrote_its_handoff_is_not_a_death(tmp_path):
+    """SIGTERM reaches `_final_drain`, which writes `interrupted` + the
+    handoff count: the rows are in the sidecar and the next boot drains them."""
+    path = _ledger(
+        tmp_path,
+        _ep(T0, 19.0, state="open", spilled=7094, handoff=7094, peak=7094),
+        _armed(T0 + timedelta(seconds=30)),
+    )
+    failed, skipped, out = _run_check(path=path, journal_fails=0, now=NOW)
+    assert not failed and not skipped, out
+    assert "(0 with the daemon dead inside it, 1 at a shutdown that wrote its handoff" in out
+
+
+def test_a_death_and_a_cap_spill_in_one_window_are_both_named(tmp_path):
+    path = _ledger(
+        tmp_path,
+        _ep(T0 - timedelta(hours=2), 1801.0, spilled=34_691, peak=400_041),
+        *_heartbeats(T0, 2_000_000),
+        _armed(T0 + timedelta(minutes=9)),
+    )
+    failed, _, out = _run_check(path=path, journal_fails=0, now=NOW)
+    assert failed, out
+    assert "ended in the daemon's DEATH" in out
+    assert "moved 34691 row(s) out of memory" in out
+
+
+def test_the_unclosed_counts_partition_the_unclosed_episodes(tmp_path):
+    """One of each way an episode goes unclosed; the three counts must sum to
+    the number printed in front of them."""
+    path = _ledger(
+        tmp_path,
+        *_heartbeats(T0 - timedelta(hours=3), 2_000_000),
+        _armed(T0 - timedelta(hours=2, minutes=50)),
+        _ep(T0 - timedelta(hours=2), 19.0, state="open", spilled=50, handoff=50),
+        _armed(T0 - timedelta(hours=1, minutes=59)),
+        *_heartbeats(T0, 90_000),
+    )
+    _, _, out = _run_check(path=path, journal_fails=20, now=NOW)
+    assert (
+        "3 never recorded an end (1 with the daemon dead inside it, "
+        "1 at a shutdown that wrote its handoff, 1 with no restart after it)"
+    ) in out
+
+
+def test_the_arm_times_are_every_start_oldest_first(tmp_path):
+    a, b = T0 + timedelta(hours=1), T0 - timedelta(hours=30)
+    path = _ledger(tmp_path, _armed(a), _ep(T0, 15.0), _armed(b))
+    assert qa.stall_arm_times(path) == [b, a]
+    assert qa.stall_epoch(path) == a
+
+
+# --------------------------------------------------------------------------
 # who held the lock (2026-09-25)
 #
 # The ledger measured a 3,057 s stall that spilled 387,856 rows and recorded

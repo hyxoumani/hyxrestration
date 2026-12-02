@@ -4443,8 +4443,12 @@ def read_stall_episodes(path: str, hours: float, now: datetime) -> tuple[list[di
     return sorted(best.values(), key=lambda r: str(r["started"])), malformed
 
 
-def stall_epoch(path: str) -> datetime | None:
-    """When the ledger's producer last announced itself, or None.
+def stall_arm_times(path: str) -> list[datetime]:
+    """Every instant the ledger's producer announced itself, oldest first.
+
+    One `armed` record per daemon START, so this is also the ledger's own
+    list of restarts -- the only thing in the file that says an episode's
+    writer stopped existing (see `stall_died_open`).
 
     Read across the WHOLE file, never the reader's window: a daemon that has
     been up for 30 days armed once, 30 days ago, and that is exactly the case
@@ -4452,12 +4456,12 @@ def stall_epoch(path: str) -> datetime | None:
     """
     p = Path(path)
     if not p.exists():
-        return None
-    newest: datetime | None = None
+        return []
     try:
         lines = p.read_text().splitlines()
     except OSError:
-        return None
+        return []
+    arms: list[datetime] = []
     for line in lines:
         if not line.strip():
             continue
@@ -4465,12 +4469,68 @@ def stall_epoch(path: str) -> datetime | None:
             rec = json.loads(line)
             if rec.get("state") != "armed":
                 continue
-            at = datetime.fromisoformat(rec["at"])
+            arms.append(datetime.fromisoformat(rec["at"]))
         except (ValueError, KeyError, TypeError, json.JSONDecodeError):
             continue
-        if newest is None or at > newest:
-            newest = at
-    return newest
+    return sorted(arms)
+
+
+def stall_epoch(path: str) -> datetime | None:
+    """When the ledger's producer last announced itself, or None."""
+    arms = stall_arm_times(path)
+    return arms[-1] if arms else None
+
+
+def stall_died_open(episodes: list[dict], arms: list[datetime]) -> list[dict]:
+    """The episodes whose daemon DIED inside them, taking its buffer along.
+
+    Three things end an episode and the ledger tells them apart by what the
+    daemon lived to write:
+
+      a flush landed          `closed`
+      a shutdown ran          `open` with `interrupted` and a `handoff` count
+                              (the SIGTERM path: `streamd._final_drain`)
+      the process was killed  NOTHING. A cgroup OOM kill, SIGKILL or a host
+                              reset runs no handler, so the last thing on
+                              disk is the newest 300 s heartbeat -- a plain
+                              `open` record -- and then the next boot's
+                              `armed`.
+
+    So a plain `open` record with a daemon start after it is a buffer that
+    never reached the archive, the sidecar or a snapshot: at least
+    `peak_pending` rows as of that heartbeat (a stalled buffer only grows,
+    or sits at SPILL_CAP), plus whatever arrived between the heartbeat and
+    the kill, which nothing counted.
+
+    WHY THIS HAD TO BE WRITTEN DOWN. The verdict was on `spilled` alone, on
+    the premise that a stall inside the buffer loses nothing -- true only
+    while the daemon outlives the stall. On 2026-12-01 the disk went under
+    the write floor, where the flush is refused BEFORE the write and the
+    buffer is deliberately not spilled (there is no disk to spill to); it
+    grew to the 4G cgroup cap and the kernel killed the daemon, 26 times in
+    9 h 37 min, 5.2M-7.7M rows held at each last heartbeat. `spilled` was 0
+    in every record, and the 12-02 run printed PASS with `26 never recorded
+    an end` in a subordinate clause (mistakes #266). The row that says the
+    daemon was dead is the one the dead daemon cannot write -- #100's shape,
+    one ledger over.
+
+    An `open` record with NO later start is not judged here: the stall may
+    simply still be running. That daemon is either alive (and will close or
+    heartbeat it) or down now, which `stream fresh` reports.
+
+    RESOLUTION: the first heartbeat is written `streamd.STALL_HEARTBEAT_S`
+    (300 s) into an episode, so a daemon killed inside the first 300 s of a
+    stall leaves no episode at all and is invisible here. Its lost minutes
+    are still in `stream_gaps` as `daemon_start` downtime.
+    """
+    died = []
+    for e in episodes:
+        if e.get("state") != "open" or e.get("interrupted"):
+            continue
+        at = datetime.fromisoformat(e["at"])
+        if any(a > at for a in arms):
+            died.append(e)
+    return died
 
 
 def qa_stream_stalls(
@@ -4498,7 +4558,10 @@ def qa_stream_stalls(
     or across passes; the holder's `attach_wait.held_s` is the only number
     with resolution at that end (mistakes #91, #92).
 
-    The verdict is on the SPILL, not the duration. A stall inside the buffer
+    The verdict is on what LEFT MEMORY UNSAFELY, not the duration: rows moved
+    to the sidecar at SPILL_CAP, and -- since 2026-12-02 -- a buffer that died
+    with a killed daemon (`stall_died_open`). A stall inside the buffer that
+    the daemon OUTLIVES
     loses nothing and is a normal consequence of a legitimate long reader (the
     poly sweep runs ~7h; a duckdb READ-ONLY handle takes a shared lock the
     writer cannot get past, so every long reader is a candidate). Past
@@ -4541,7 +4604,8 @@ def qa_stream_stalls(
     # running now write what it journalled", and that is what the epoch is
     # for; what the archive lost is a fact about the archive, whichever
     # incarnation lost it, and is reported over the whole window.
-    epoch = stall_epoch(ledger)
+    arms = stall_arm_times(ledger)
+    epoch = arms[-1] if arms else None
     since = now - timedelta(hours=hours)
     if epoch is not None and epoch > since:
         since = epoch
@@ -4660,6 +4724,15 @@ def qa_stream_stalls(
     longest = max(episodes, key=lambda e: float(e["duration_s"]))
     peak = max(int(e.get("peak_pending") or 0) for e in episodes)
     open_n = sum(1 for e in episodes if e.get("state") == "open")
+    died = stall_died_open(episodes, arms)
+    shut_n = sum(1 for e in episodes if e.get("state") == "open" and e.get("interrupted"))
+    # The three ways an episode goes unclosed, as counts that PARTITION
+    # `open_n` -- one bare number here read as a footnote on the day it was
+    # 26 dead buffers.
+    open_split = (
+        f" ({len(died)} with the daemon dead inside it, {shut_n} at a shutdown that "
+        f"wrote its handoff, {open_n - len(died) - shut_n} with no restart after it)"
+    )
     shape = (
         f"{len(episodes)} episode(s) in {hours:g}h; longest {float(longest['duration_s']):.0f}s span "
         f"({longest['started'][:16]}Z"
@@ -4667,7 +4740,7 @@ def qa_stream_stalls(
         + _held_by([longest], ", ")
         + _hold_phrase(longest)
         + f"), peak {peak} rows held"
-        + (f", {open_n} never recorded an end" if open_n else "")
+        + (f", {open_n} never recorded an end{open_split}" if open_n else "")
         + (
             f", {sum(1 for e in episodes if float(e['duration_s']) >= STREAM_STALL_REPORT_S)} over "
             f"{STREAM_STALL_REPORT_S:.0f}s"
@@ -4683,14 +4756,25 @@ def qa_stream_stalls(
         )
         + tail
     )
+    problems: list[str] = []
+    if died:
+        lost = sum(int(e.get("peak_pending") or 0) for e in died)
+        first, last = died[0], died[-1]
+        problems.append(
+            f"{len(died)} episode(s) ended in the daemon's DEATH with no handoff: at least "
+            f"{lost} buffered row(s) died with it (each episode's last heartbeat; rows that "
+            f"arrived after it are uncounted), {first['started'][:16]}Z"
+            + (f"..{last['started'][:16]}Z" if len(died) > 1 else "")
+            + _held_by(died, " — ")
+        )
     if spilled:
         rows = sum(_cap_rows(e) for e in spilled)
-        check(
-            name,
-            False,
+        problems.append(
             f"{len(spilled)} episode(s) hit SPILL_CAP and moved {rows} row(s) out of memory "
-            f"to the sidecar{_held_by(spilled, ' — ')} — {shape}",
+            f"to the sidecar{_held_by(spilled, ' — ')}"
         )
+    if problems:
+        check(name, False, "; ".join(problems) + f" — {shape}")
         return
     check(name, True, shape)
     _record_ok(_STREAM_STALL_SECTION, now)

@@ -1008,7 +1008,14 @@ as unreadable; neither is a zero. First live read 2026-10-28 08:50Z:
   a long-lived READ-ONLY reader — a duckdb read-only handle takes a shared
   lock the writer cannot get past, and `simulator.shadow` is the named
   holder in both. QA fails on the SPILL, never on duration: a stall inside
-  the buffer loses nothing and multi-hour readers are legitimate.
+  the buffer loses nothing and multi-hour readers are legitimate -- **for
+  as long as the daemon outlives the stall.** Since 2026-12-02 QA also
+  fails on a buffer that DIED: an episode whose last ledger record is a
+  plain `open` heartbeat followed by a daemon start (a kill writes neither
+  `closed` nor a handoff). Under the disk floor nothing spills, so that
+  was the only trace of 26 cgroup kills on 12-01/02 -- at least 173.8M
+  rows by the last heartbeats -- and the spill-only verdict printed PASS
+  (mistakes #266).
   **A holder's refusal is retried once after 2s** (`LOCK_RETRY_SECS`,
   2026-10-27, EXP-1391): 263 of 273 closed episodes over 10-20..27 were
   the shadow's 20s read poll (kernel-measured hold p50 0.167s), each

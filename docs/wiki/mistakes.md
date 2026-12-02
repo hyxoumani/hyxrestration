@@ -5678,6 +5678,53 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+266. **2026-12-02 10:00Z -- QA printed PASS for `streamd flush stalls stay
+    inside the buffer` over the day the buffer died 26 times** (class: #100
+    again -- a detector of LOSS that reads only what a living daemon wrote
+    -- and a verdict keyed on one way of losing rows when a later change
+    opened a second). The check failed on `spilled > 0`: rows moved to the
+    sidecar at `SPILL_CAP`, on the written premise that "a stall inside
+    the buffer loses nothing". That holds only while the daemon OUTLIVES
+    the stall. Under the disk floor (#257, shipped 12-01) a flush is
+    refused before the write and the buffer is deliberately not spilled,
+    so `spilled` stayed 0 while the buffer grew to the 4G cgroup cap and
+    the kernel killed the daemon: 26 kills 12-01 15:46Z..12-02 01:06Z. A
+    killed process writes no `closed` record and no handoff; the ledger
+    holds each episode's 300 s heartbeats (plain `open` records, 5.15M to
+    7.68M rows held at the last one) and then the next boot's `armed`.
+    The 12-02 run read that as `88 episode(s) in 24h; ... peak 7684431
+    rows held, 26 never recorded an end, 26 over 600s` -- PASS -- with the
+    26 deaths in a subordinate clause. The loss was on the page elsewhere
+    as minutes (`kalshi capture gaps`: 578.1 min of daemon downtime), which
+    is why nobody was misled about the outage; the check about the BUFFER
+    was simply wrong about it, and would be as wrong for one kill on an
+    ordinary day. How it was found: the 12-01 run had FAILED this check
+    (one cap spill, 45,700 rows, at the 11-30 23:26Z stall), so today's
+    green tripped `prior QA run was read` -- "FAILED ... and is green
+    today -- nothing read it" -- and reading it is what showed the green
+    was false. Fixed (`qa.stall_died_open`, `qa.stall_arm_times`): an
+    episode whose longest record is a plain `open` (no `interrupted`, so
+    the SIGTERM drain did not write it) and that has a daemon start after
+    it is a buffer that reached neither the archive, the sidecar nor a
+    snapshot; the check FAILS and names the count and the rows held at
+    each last heartbeat as a lower bound. Replayed on the real ledger at
+    12-02 10:00Z: `26 episode(s) ended in the daemon's DEATH with no
+    handoff: at least 173813056 buffered row(s) died with it ...
+    2026-12-01T15:29Z..2026-12-02T00:55Z`; at 12-01 10:00Z it adds the
+    11-30 23:26Z episode the host's reset ended (3.58M rows) to that
+    day's cap spill. The bare `N never recorded an end` is now three
+    counts that partition it (daemon dead inside it / a shutdown that
+    wrote its handoff / no restart after it). Seven tests, all red against
+    the old check. Resolution, stated in the helper: the first heartbeat
+    is 300 s into an episode, so a kill inside a stall's first 300 s
+    leaves no episode -- at most 300 s of rows, and still counted as
+    minutes by the capture-gap check. **Rule: when a change makes a writer
+    HOLD what it used to move (the floor: refuse, do not spill), every
+    check whose verdict was "nothing moved" has to be re-read the same
+    pass -- holding is only safe for as long as the holder lives. And a
+    record that says a process died cannot be written by that process:
+    look for it as an absence followed by a restart mark.**
+
 265. **2026-12-01 18:01:18Z -> 12-02 08:15Z -- the wired leg lost its IPv4
     routes to an address conflict with the box's OWN WiFi interface, the box
     ran WiFi-only for 14 h beside a healthy 1 Gb/s cable, and two passes
