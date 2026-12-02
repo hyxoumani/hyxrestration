@@ -5678,6 +5678,45 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+264. **2026-12-02 01:06:18Z -- the flush that ended the full-disk outage was
+    the flush that killed the stream: one transaction for the whole
+    outage's buffer, +1.06 GB of anon on top of a buffer already near the
+    4G cap** (class: #112 again -- a recovery path whose cost grows with
+    the outage it recovers from -- on the one path #112's fix did not
+    reach; the sidecar drain was chunked on 2026-10-07, the in-memory
+    buffer never was, because until the disk floor (#257) a buffer past
+    `SPILL_CAP` went to the sidecar and could not be large). Under the
+    floor nothing spills by design, so the buffer grows to the cap and
+    the cgroup kills the daemon every 12-25 min (27 kills 12-01 15:46Z ..
+    12-02 01:06Z; priced in #174 and the 12-01 status entries). The disk
+    came back between 01:05:36Z (`0.77 GB free`, 6,138,143 rows held)
+    and 01:06:06Z; the next flush passed the floor, staged 964.6 MB of
+    CSV (7 files, removed by the next boot's sweep) and was killed at
+    01:06:18Z -- BELOW the 6.9-7.5M rows the three kills before it
+    reached, with the archive writable. ~6.3M rows, eleven minutes,
+    lost at the moment they could land; the status entries had filed
+    every kill under "the buffer dies under the floor" and nobody asked
+    what the first flush AFTER the floor costs. MEASURED on the stable
+    venv (`~/scratch/tmp/flushmem/bench.py`, book events, anon RSS above
+    the buffer's own 2,038 MB at 6.3M rows): one transaction +241 MB at
+    1.0M rows, +1,453 MB at 6.3M; of that ~390 MB was `_stage_frame`
+    building every row tuple before writing one and 1,020 MB DuckDB's
+    `read_csv` load of an uncommitted 6.3M-row insert. Converting in
+    50,000-row blocks alone left +1,064 MB -- the first cut fixed the
+    smaller half, and only splitting the peak at `_load_staged` said so.
+    Fixed: a batch past `StreamStore.FLUSH_CHUNK_ROWS` (500,000; an
+    ordinary flush is ~105k and still one transaction staged before the
+    open) lands in committed chunks inside one hold, each deleted from
+    the flush's lists in place so a failure restores only what did not
+    commit: +146 MB at 6.3M rows, 20.5 s against 18.6 s, and anon back to
+    84 MB after it (2,051 MB before: the freed buffer now returns).
+    `tests/test_stream_flush_chunks.py`, 4 of 5 red on the old source.
+    **Rule: when a refusal makes a buffer grow (a floor, a lock, a
+    decline), the path to rehearse is the first SUCCESS after it, at the
+    size the refusal let the buffer reach -- and when a fix removes less
+    than the measurement promised, split the peak by phase before
+    shipping the half that was easy to see.**
+
 263. **2026-12-01 17:30Z -> 20:25Z -- the collector's cycle spool dropped 36
     complete fetched cycles at a 24-file cap while holding 54 MB of text
     that gzips to 2.5 MB** (class: a cap written as a COUNT for a resource

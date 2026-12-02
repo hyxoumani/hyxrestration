@@ -1232,7 +1232,12 @@
   (DiskFloorRefused: [Errno 28] ... refused BEFORE the write` with the rows
   held in memory and NOT spilled -- under the floor its buffer still dies
   at the 4G cap every ~20 min (#174), so the floor buys an untorn archive,
-  not the rows. Since 2026-12-01 14:15Z run the shadow has it as well:
+  not the rows. The first flush AFTER the floor carries whatever the buffer
+  reached; since 2026-12-02 a batch past `StreamStore.FLUSH_CHUNK_ROWS`
+  (500k) lands in committed chunks (+146 MB at 6.3M rows; as one
+  transaction +1.06 GB, the 01:06:18Z kill, mistakes #264). After any
+  outage that ends, read the stream's first landed flush: a `long flush:`
+  line with the outage's rows, not an `oom-kill`. Since 2026-12-01 14:15Z run the shadow has it as well:
   `[shadow] ledger persist declined (DiskFloorRefused...); held for retry`
   each poll (fills kept in memory, landed when space returns) and, booted
   under the floor, ONE `[shadow] start WAITING: ledger disk FULL` line
