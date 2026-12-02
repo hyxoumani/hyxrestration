@@ -5728,7 +5728,11 @@ Format: what happened → root cause → error type → prevention tier
     network state): `nmcli device reapply enp7s0` puts the routes back;
     it stays fixed only if the two legs stop answering for each other
     (`net.ipv4.conf.all.arp_ignore=1` + `arp_announce=2`, or WiFi off
-    while the cable is in). **Rule: a line a controller logs when it
+    while the cable is in). It ended by itself: the 12-02 10:06:14Z
+    renewal drew no conflict and both wired routes returned (`net=` reads
+    `enp7s0` from the 10:10Z sample), 16 h 5 min and 25 paired lease
+    losses after it began; the stream's sockets stay on the WiFi address
+    until their next reconnect. **Rule: a line a controller logs when it
     DECIDES is not a reading of what the kernel DID -- take the state from
     whoever holds it (`/proc/net/route`, the collector's `net=`, `ip
     monitor`), and before building an instrument on a log line, capture

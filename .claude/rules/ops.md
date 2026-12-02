@@ -742,7 +742,10 @@
   connection (`M within 30 s of a minute in which 10 or more stream
   connections timed out`) -- read that clause beside STREAMPING's
   whole-path minutes before tracing one. The repair (`nmcli device reapply
-  enp7s0`; `arp_ignore=1`/`arp_announce=2` to keep it) is the USER's.
+  enp7s0`; `arp_ignore=1`/`arp_announce=2` to keep it) is the USER's. It
+  also ends at the next lease renewal that draws no conflict (10:05Z /
+  22:05Z; 12-02 10:06:14Z did, after 16 h) -- and the stream's sockets
+  stay on the old leg until they next reconnect.
 - A shared DISK has a tightest tenant too, and on this box it is the
   kubelet: `/` is one btrfs for the archive, the siblings' lakes, Steam and
   the kubelet's image store, and the kubelet evicts pods on
