@@ -485,6 +485,20 @@ def _rower(table: str) -> Callable[[object], tuple]:
 STAGE_CHUNK_ROWS = 500
 STAGE_YIELD_S = 0.0002
 
+#: Rows `_stage_frame` converts at a time when it does NOT yield (staging
+#: inside the hold: the first flush after a failed one, and every sidecar
+#: chunk). Until 2026-12-02 that path built the row tuples of the WHOLE batch
+#: before writing any: ~230 B a row on top of the buffer itself, MEASURED on
+#: the stable venv (`~/scratch/tmp/flushmem/bench.py`) as +241 MB at 1.0M book
+#: events and +1,453 MB at 6.3M. A normal flush is ~105k rows and never
+#: noticed; the flush that ENDS an outage carries the whole outage, and on
+#: 2026-12-02 01:06Z the first flush after eleven minutes under the disk floor
+#: staged 964.6 MB of CSV for ~6.3M rows and the cgroup killed the daemon at
+#: its 4G cap inside it -- the rows lost at the moment they could land
+#: (mistakes #264; #112's rule: a recovery whose cost grows with the outage).
+#: A block is ~12 MB whatever the batch is.
+STAGE_BLOCK_ROWS = 50_000
+
 
 def _stage_frame(
     table: str,
@@ -517,7 +531,9 @@ def _stage_frame(
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             w = csv.writer(fh, quoting=csv.QUOTE_NOTNULL, lineterminator="\n")
             if yield_s is None:
-                w.writerows(items if to_row is _same else [to_row(x) for x in items])
+                for i in range(0, n, STAGE_BLOCK_ROWS):
+                    block = items[i : i + STAGE_BLOCK_ROWS]
+                    w.writerows(block if to_row is _same else [to_row(x) for x in block])
             else:
                 for i in range(0, n, STAGE_CHUNK_ROWS):
                     w.writerows([to_row(x) for x in items[i : i + STAGE_CHUNK_ROWS]])
@@ -1013,6 +1029,19 @@ class StreamStore:
     #: drain resume instead of starting over.
     DRAIN_CHUNK_ROWS = 100_000
 
+    #: Most buffered rows one flush TRANSACTION carries. A flush is ~105k rows
+    #: and is one transaction, as it always was; the flush that ends an outage
+    #: carries the whole outage, and DuckDB holds an uncommitted insert in
+    #: memory in proportion to it. MEASURED 2026-12-02 on the stable venv
+    #: (`~/scratch/tmp/flushmem/bench.py`, book events, anon RSS above the
+    #: buffer's own): one transaction +240 MB at 1.0M rows and +1,064 MB at
+    #: 6.3M, 1,020 MB of that inside the `read_csv` load -- against a buffer
+    #: that is itself most of the unit's 4G cap by then. That was the kill at
+    #: 2026-12-02 01:06:18Z, 12 s into the first flush after the disk came
+    #: back (mistakes #264). In chunks the extra is a chunk's, whatever the
+    #: outage was, and a kill part-way keeps what was committed (#112's rule).
+    FLUSH_CHUNK_ROWS = 500_000
+
     @property
     def pending(self) -> int:
         return (
@@ -1197,7 +1226,9 @@ class StreamStore:
                     # buffer on every tick -- so until one flush lands, the
                     # order is the old one (open, then stage inside the hold),
                     # and a refusal costs one wasted staging, not one a tick.
-                    if not self._stage_in_hold:
+                    # NOR a batch past `FLUSH_CHUNK_ROWS`: that one is an
+                    # outage's worth, and lands in bounded transactions below.
+                    if not self._stage_in_hold and n <= self.FLUSH_CHUNK_ROWS:
                         staged = self._stage(batch, yield_s=STAGE_YIELD_S)
                         batch = staged
                     with duck_connect(str(self.path)) as conn:
@@ -1209,7 +1240,10 @@ class StreamStore:
                         # ahead of the buffer -- recv order kept, memory
                         # bounded by a chunk.
                         n += self._drain_spill(conn)
-                        self._insert(conn, *batch)
+                        if staged:
+                            self._insert(conn, *batch)
+                        else:
+                            self._insert_chunked(conn, batch)
                         t_body = time.monotonic()
                 finally:
                     _unlink_staged(staged)
@@ -1557,6 +1591,26 @@ class StreamStore:
             # What a failure left unloaded, of the files staged HERE: a batch
             # that arrived staged is `flush_outcome`'s to remove.
             _unlink_staged([st for st, g in zip(staged, given, strict=True) if st is not g])
+
+    def _insert_chunked(self, conn: duckdb.DuckDBPyConnection, lists: tuple) -> None:
+        """`lists` (the flush's own seven, in `_insert`'s order) in committed
+        transactions of at most `FLUSH_CHUNK_ROWS` rows, oldest first within
+        each table. A batch that fits in one is exactly one `_insert`.
+
+        Every committed chunk is DELETED FROM ITS LIST IN PLACE: the caller
+        restores those same lists to the buffer front when this raises, and a
+        row that is both in the archive and back in the buffer is written
+        twice by the next flush."""
+        cap = self.FLUSH_CHUNK_ROWS
+        if sum(len(rows) for rows in lists) <= cap:
+            self._insert(conn, *lists)
+            return
+        for i, rows in enumerate(lists):
+            while rows:
+                chunk: list[list] = [[] for _ in lists]
+                chunk[i] = rows[:cap]
+                self._insert(conn, *chunk)
+                del rows[:cap]
 
     def _add_steps(self, stage: float, load: float, commit: float, close: float) -> None:
         a, b, c, d = self._steps
