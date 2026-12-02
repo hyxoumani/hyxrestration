@@ -785,6 +785,12 @@ structure — see [venues](venues.md)).
    Polymarket rate: the venue's own schedule for these markets is 0.01,
    so the wall is ~2c at mid and ~0.4c at a 5c tail (venues.md, Fees).
    The null is still the expectation; it is less of a foregone one.
+   Pre-read validation on UNREGISTERED markets (12-02 21:00Z): the
+   scorer ran end to end on 2.77M real rows (prices in dollars on both
+   venues, no unorderable Polymarket group), and the Polymarket replay
+   agrees with the venue's own `book` images on 27,713 of 27,754 levels
+   (99.85%, 176 images, 12 tokens); the registered token ids match the
+   archive's `poly_prices` mapping 10 of 10.
 5. **News-lag event studies** — pattern first (B4+atlas), strategy only
    if one shows at daily horizons (GDELT honesty caps sub-daily).
 
