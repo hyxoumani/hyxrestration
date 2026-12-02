@@ -1086,9 +1086,20 @@ as unreadable; neither is a zero. First live read 2026-10-28 08:50Z:
   group on both sides, no floor for the table touched -- and a bounded
   read attach holds 1.02-1.04 s against 1.17-1.19. NOT taken: deleting
   archived books is irreversible and the user's call, and the raw frames
-  that could rebuild a window are 14 days deep. Untested: the same on
-  `stream_ticker` / `stream_trades`, and where it would run (the daemon
-  owns the file, so inside `streamd` or with it stopped).
+  that could rebuild a window are 14 days deep. **All three tables at 30
+  days (a third copy, 20:50Z):** `stream_ticker` (it begins 10-22) gives
+  up 633M rows in four chunks of 68-196M (1.5-2.5 s, 27-30 MB each; 28.8
+  GiB freed, 48.8 B/row) and `stream_trades` 1.28B rows in six of
+  159-274M (2.2-3.0 s, 19-23 MB; 25.2 GiB, 21.1 B/row); with the books'
+  5.33B that leaves `free_blocks` 599,389 of 1,942,576 -- **146 GiB, 31%
+  of the file, reusable** -- and 328 GiB in use for the last 30 days
+  (~11.7 GB a day). A production-shaped flush (105,000 book + 9,000
+  ticker + 2,000 trade rows in one attach) on that copy closes in
+  1.14-1.19 s against 1.71-2.07 on an untouched one and writes 74-77 MB
+  against 126-141: -30% of the row groups (197.8k -> 138.9k) is -46% of
+  the bytes, the ticker and trade tables' metadata being the heavier per
+  group. Untested: where it would run (the daemon owns the file, so
+  inside `streamd` or with it stopped), and a delete racing a flush.
   **A holder's refusal is retried once after 2s** (`LOCK_RETRY_SECS`,
   2026-10-27, EXP-1391): 263 of 273 closed episodes over 10-20..27 were
   the shadow's 20s read poll (kernel-measured hold p50 0.167s), each
