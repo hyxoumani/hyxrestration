@@ -727,6 +727,22 @@
   the WIRED route it is the mesh node both legs plug into stalling (2 of 2
   silences 11-24..11-26, 11-19 s, ~12 connections reconnecting each) --
   the USER's gear, not a route, a venue or the daemon; do not re-trace it.
+- NetworkManager's `policy: set '<conn>' (<iface>) as default for IPv4
+  routing` line names NM's best DEVICE, not the kernel's route: on 12-02 it
+  named `enp7s0` 5-10 times an hour while the only default route stayed on
+  `wlp6s0` (mistakes #265). The route's history is the collector's `net=`
+  field; HOSTNET's last clause prints it (`at each of the last N collector
+  sample(s), since ... (enp7s0 before it)`) and names a wired leg with a
+  link up and `NO IPv4 route at all`. That state is NM withdrawing the
+  routes after `conflict detected for IP address ... with host <MAC>` where
+  the MAC is the box's OWN other interface (both legs on one /24,
+  `arp_ignore=0`): the row counts those (`N answered by this box's OWN other
+  interface`). While the stream's sockets are on WiFi, each `N lost DHCP
+  lease(s) ended a connection` is ~70 s of dead path on every Kalshi
+  connection (`M within 30 s of a minute in which 10 or more stream
+  connections timed out`) -- read that clause beside STREAMPING's
+  whole-path minutes before tracing one. The repair (`nmcli device reapply
+  enp7s0`; `arp_ignore=1`/`arp_announce=2` to keep it) is the USER's.
 - A shared DISK has a tightest tenant too, and on this box it is the
   kubelet: `/` is one btrfs for the archive, the siblings' lakes, Steam and
   the kubelet's image store, and the kubelet evicts pods on

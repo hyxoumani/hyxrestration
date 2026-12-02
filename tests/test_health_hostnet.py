@@ -362,7 +362,13 @@ def test_the_digest_hands_one_stream_reading_to_hostnet_streamflow_and_streamrx(
 
     src = inspect.getsource(health.main)
     assert src.count("read_stream_rx()") == 1
-    assert "host_net_line(hostnet, now.timestamp(), rx_periods=rx_periods)" in src
+    call = src[src.index("host_net_line(") : src.index("HOSTNET")]
+    assert "hostnet," in call and "rx_periods=rx_periods," in call
+    # ... and one timeout reading and one `net=` series to HOSTNET and to the
+    # rows that own them (STREAMPING, HOSTTCP): two reads would be two windows.
+    assert "whole_minutes=whole_minutes," in call and "net_samples=net_samples," in call
+    assert src.count("read_stream_ping(") == 1 and src.count("read_net_series(") == 1
+    assert "stream_ping_line(stream_ping)" in src and "host_tcp_line(net_samples)" in src
     assert "_flow_net(hostnet, now.timestamp(), rx_periods)" in src
     assert health.rx_periods_of("unreadable") is None and health.rx_periods_of(None) is None
 
@@ -439,3 +445,253 @@ def test_no_rx_series_counts_the_loss_and_claims_nothing() -> None:
     assert "1 wifi association loss(es) (not roams), stream silences unread" in line
     assert "association" not in health.host_net_line(_assoc_hn(assoc_losses=[]), ASSOC_NOW)
     assert "association" not in health.host_net_line(_assoc_hn(assoc_losses=None), ASSOC_NOW)
+
+
+# --- the leg that lost its address and the leg that lost its routes
+# (2026-12-02): the journal's own lines from 12-01 17:45Z..22:05Z. `34:5A:..`
+# is enp7s0 and `DC:56:..` is wlp6s0 -- the box's two interfaces answering
+# NetworkManager's conflict probe for each other.
+LEASE_NM = """\
+2026-11-24T09:25:06+00:00 hyz NetworkManager[703]: <info>  [1795512306.5120] device (wlp6s0): conflict detected for IP address 192.168.254.202 with host 16:4A:95:2D:8F:9F
+2026-12-01T17:45:40+00:00 hyz NetworkManager[699]: <info>  [1796147140.8675] device (wlp6s0): state change: activated -> failed (reason 'ip-config-unavailable', managed-type: 'full')
+2026-12-01T17:45:47+00:00 hyz NetworkManager[699]: <info>  [1796147147.6909] device (wlp6s0): conflict detected for IP address 192.168.1.201 with host 34:5A:60:CE:BC:3A
+2026-12-01T18:01:18+00:00 hyz NetworkManager[699]: <info>  [1796148078.7401] device (enp7s0): conflict detected for IP address 192.168.1.64 with host DC:56:7B:84:35:87
+2026-12-01T18:01:31+00:00 hyz NetworkManager[699]: <info>  [1796148091.8855] policy: set 'Wired connection 2' (enp7s0) as default for IPv4 routing and DNS
+2026-12-01T18:02:01+00:00 hyz NetworkManager[699]: <info>  [1796148121.8645] device (wlp6s0): state change: activated -> failed (reason 'ip-config-unavailable', managed-type: 'full')
+2026-12-01T18:02:01+00:00 hyz NetworkManager[699]: <info>  [1796148121.9600] device (wlp6s0): state change: failed -> disconnected (reason 'none', managed-type: 'full')
+2026-12-01T18:02:17+00:00 hyz NetworkManager[699]: <info>  [1796148137.1978] dhcp4 (wlp6s0): state changed new lease, address=192.168.1.201, acd pending
+2026-12-01T22:05:14+00:00 hyz NetworkManager[699]: <info>  [1796162714.0055] device (enp7s0): conflict detected for IP address 192.168.1.64 with host DC:56:7B:84:35:87
+"""
+LEASE_NOW = _ts("2026-12-02T08:20:00")
+OWN_MACS = {"34:5A:60:CE:BC:3A": "enp7s0", "DC:56:7B:84:35:87": "wlp6s0"}
+#: The stream's whole-path timeout minute beside the 18:02:01Z loss (its 28
+#: timeout lines landed 18:02:09-12Z); none beside the 17:45:40Z one, when
+#: the stream's sockets were still on the wired address.
+WHOLE_MINUTES = (_ts("2026-12-01T18:02:00"),)
+
+
+def _lease_hn(**kw) -> health.HostNet:
+    base = dict(
+        states=[],
+        links=[],
+        lease_losses=health.parse_lease_losses(LEASE_NM),
+        conflicts=health.parse_addr_conflicts(LEASE_NM),
+        own_macs=OWN_MACS,
+        wired_idle=(("enp7s0", False),),
+    )
+    base.update(kw)
+    return _hn(**base)
+
+
+def test_a_lost_lease_is_the_activated_to_failed_line_and_nothing_near_it() -> None:
+    assert health.parse_lease_losses(LEASE_NM) == [
+        (_ts("2026-12-01T17:45:40"), "wlp6s0"),
+        (_ts("2026-12-01T18:02:01"), "wlp6s0"),
+    ]
+    assert health.parse_lease_losses("-- No entries --\n") == []
+
+
+def test_a_conflict_line_gives_the_interface_and_the_answering_mac() -> None:
+    got = health.parse_addr_conflicts(LEASE_NM.replace("DC:56:7B", "dc:56:7b"))
+    assert [(iface, mac) for _, iface, mac in got] == [
+        ("wlp6s0", "16:4A:95:2D:8F:9F"),
+        ("wlp6s0", "34:5A:60:CE:BC:3A"),
+        ("enp7s0", "DC:56:7B:84:35:87"),
+        ("enp7s0", "DC:56:7B:84:35:87"),
+    ]
+    assert got[2][0] == _ts("2026-12-01T18:01:18")
+
+
+def test_a_lost_lease_is_paired_with_the_streams_whole_path_minute() -> None:
+    clause = health.lease_loss_clause(_lease_hn(), WHOLE_MINUTES)
+    assert clause == (
+        "; 2 lost DHCP lease(s) ended a connection (wlp6s0 x2), 1 within 30 s of a minute "
+        "in which 10 or more stream connections timed out (those sockets were on the leg "
+        "that lost its address)"
+    )
+
+
+def test_the_pairing_margin_is_measured_from_both_ends_of_the_minute() -> None:
+    loss = _ts("2026-12-01T18:02:01")
+    hn = _lease_hn(lease_losses=[(loss, "wlp6s0")])
+    near = health.LEASE_LOSS_NEAR_S
+
+    def hits(minute: float) -> bool:
+        return ", 1 within" in health.lease_loss_clause(hn, (minute,))
+
+    # A minute that ENDED `near` before the loss, or starts `near` after it.
+    assert hits(loss - near - 60) and hits(loss + near)
+    assert not hits(loss - near - 61) and not hits(loss + near + 1)
+
+
+def test_no_timeout_series_counts_the_losses_and_claims_nothing() -> None:
+    assert health.lease_loss_clause(_lease_hn()).endswith("(wlp6s0 x2), stream timeouts unread")
+    none = health.lease_loss_clause(_lease_hn(), ())
+    assert none.endswith(
+        "0 within 30 s of a minute in which 10 or more stream connections timed out"
+    )
+    assert health.lease_loss_clause(_lease_hn(lease_losses=[]), WHOLE_MINUTES) == ""
+    assert health.lease_loss_clause(_lease_hn(lease_losses=None), WHOLE_MINUTES) == ""
+
+
+def test_a_conflict_answered_by_the_boxs_own_other_interface_is_said_so() -> None:
+    assert health.conflict_clause(_lease_hn()) == (
+        "; 4 address conflict(s) by NetworkManager's probe, 3 answered by this box's OWN "
+        "other interface (enp7s0 x2, newest 12-01 22:05:14Z answered by wlp6s0, this box's "
+        "own interface; wlp6s0 x2, newest 12-01 17:45:47Z answered by enp7s0, this box's "
+        "own interface)"
+    )
+
+
+def test_a_foreign_mac_and_unread_interfaces_claim_no_ownership() -> None:
+    foreign = _lease_hn(conflicts=health.parse_addr_conflicts(LEASE_NM)[:1])
+    assert health.conflict_clause(foreign) == (
+        "; 1 address conflict(s) by NetworkManager's probe, 0 answered by this box's OWN "
+        "other interface (wlp6s0 x1, newest 11-24 09:25:06Z answered by 16:4A:95:2D:8F:9F)"
+    )
+    # "OTHER" is load-bearing: an interface's own MAC answering is not a
+    # second leg of this box claiming the address.
+    same = _lease_hn(conflicts=[(LEASE_NOW - 60, "enp7s0", "34:5A:60:CE:BC:3A")])
+    assert ", 0 answered by this box's OWN other interface (" in health.conflict_clause(same)
+    unread = health.conflict_clause(_lease_hn(own_macs=None))
+    assert ", own interfaces unread (" in unread and "this box's own" not in unread
+    assert health.conflict_clause(_lease_hn(conflicts=[])) == ""
+    assert health.conflict_clause(_lease_hn(conflicts=None)) == ""
+
+
+def _samples(*ifaces: str) -> list[tuple]:
+    t0 = _ts("2026-12-01T17:50:39")
+    return [(t0 + 300 * i, iface, 0, 0, 0, 0, 0, 0, 0) for i, iface in enumerate(ifaces)]
+
+
+def test_the_routes_run_is_the_newest_unbroken_stretch_of_collector_samples() -> None:
+    s = _samples("enp7s0", "enp7s0", "wlp6s0", "wlp6s0", "wlp6s0")
+    assert health.route_run(s, "wlp6s0") == (_ts("2026-12-01T18:00:39"), 3, "enp7s0")
+    # The whole read on one interface: nothing before it to name.
+    assert health.route_run(s[2:], "wlp6s0") == (_ts("2026-12-01T18:00:39"), 3, None)
+    # The newest sample on another interface: the route moved since, no claim.
+    assert health.route_run(s, "enp7s0") is None
+    assert health.route_run([], "wlp6s0") is None and health.route_run(None, "wlp6s0") is None
+    assert health.route_run(s, None) is None
+
+
+def test_the_standing_half_says_since_when_and_names_the_idle_wired_leg() -> None:
+    s = _samples("enp7s0", "enp7s0", "wlp6s0", "wlp6s0", "wlp6s0")
+    line = health.host_net_line(_lease_hn(), LEASE_NOW, net_samples=s)
+    assert line.endswith(
+        " | default route via wlp6s0 (WIFI) at each of the last 3 collector sample(s), since "
+        "12-01 18:00Z (enp7s0 before it) while enp7s0 has a link up and NO IPv4 route at all"
+    )
+    routed = health.host_net_line(_lease_hn(wired_idle=(("enp7s0", True),)), LEASE_NOW)
+    assert routed.endswith("(WIFI) while enp7s0 has a link up and does not carry it")
+    whole = health.host_net_line(_lease_hn(wired_idle=()), LEASE_NOW, net_samples=s[2:])
+    assert whole.endswith("since 12-01 18:00Z (the whole read)")
+    # On the wired route an idle second wired NIC is not this finding.
+    wired = health.host_net_line(_lease_hn(route_wifi=False), LEASE_NOW)
+    assert wired.endswith("| default route via wlp6s0 (wired)")
+
+
+def test_every_new_term_moves_the_line_and_none_of_them_touches_a_quiet_one() -> None:
+    s = _samples("enp7s0", "wlp6s0", "wlp6s0")
+
+    def line(hn: health.HostNet, whole=WHOLE_MINUTES, samples=s) -> str:
+        return health.host_net_line(hn, LEASE_NOW, whole_minutes=whole, net_samples=samples)
+
+    base = line(_lease_hn())
+    variants = [
+        line(_lease_hn(lease_losses=[])),
+        line(_lease_hn(lease_losses=health.parse_lease_losses(LEASE_NM)[:1])),
+        line(_lease_hn(), whole=None),
+        line(_lease_hn(), whole=()),
+        line(_lease_hn(conflicts=[])),
+        line(_lease_hn(conflicts=health.parse_addr_conflicts(LEASE_NM)[:3])),
+        line(_lease_hn(own_macs=None)),
+        line(_lease_hn(own_macs={})),
+        line(_lease_hn(wired_idle=())),
+        line(_lease_hn(wired_idle=(("enp7s0", True),))),
+        line(_lease_hn(), samples=None),
+        line(_lease_hn(), samples=s[1:]),
+        line(_lease_hn(), samples=s[2:]),
+    ]
+    assert base not in variants and len(set(variants)) == len(variants)
+    # Unreadable sysfs names no idle leg; the route's `kind unread` says so.
+    assert line(_lease_hn(wired_idle=None)) == line(_lease_hn(wired_idle=()))
+    # A HostNet that carries none of the new readings prints the old line.
+    assert health.host_net_line(_hn(states=[], links=[]), LEASE_NOW) == (
+        "24h: 0 offline episode(s) | link: no link event | default route via wlp6s0 (WIFI)"
+    )
+
+
+def test_networkmanagers_policy_line_is_not_read_as_the_route() -> None:
+    # `policy: set ... (enp7s0) as default` names NM's best DEVICE; on 12-02
+    # the kernel's only default route stayed on wlp6s0 through 60 of them.
+    with_policy = health.HostNet(
+        states=health.parse_nm_states(LEASE_NM),
+        links=[],
+        route_iface="wlp6s0",
+        route_read=True,
+        route_wifi=True,
+        lease_losses=health.parse_lease_losses(LEASE_NM),
+        conflicts=health.parse_addr_conflicts(LEASE_NM),
+    )
+    stripped = "\n".join(ln for ln in LEASE_NM.splitlines() if "policy: set" not in ln)
+    assert stripped != LEASE_NM.rstrip("\n")
+    without = health.HostNet(
+        states=health.parse_nm_states(stripped),
+        links=[],
+        route_iface="wlp6s0",
+        route_read=True,
+        route_wifi=True,
+        lease_losses=health.parse_lease_losses(stripped),
+        conflicts=health.parse_addr_conflicts(stripped),
+    )
+    assert health.host_net_line(with_policy, LEASE_NOW) == health.host_net_line(without, LEASE_NOW)
+    assert "enp7s0 before" not in health.host_net_line(with_policy, LEASE_NOW)
+
+
+def _sysfs(tmp_path, **ifaces: dict) -> str:
+    for name, spec in ifaces.items():
+        d = tmp_path / name
+        d.mkdir()
+        for key in ("device", "wireless"):
+            if spec.get(key):
+                (d / key).mkdir()
+        if "carrier" in spec:
+            (d / "carrier").write_text(f"{spec['carrier']}\n")
+        if "address" in spec:
+            (d / "address").write_text(f"{spec['address']}\n")
+    return str(tmp_path)
+
+
+def test_sysfs_gives_the_wired_legs_with_a_link_and_whether_each_is_routed(tmp_path) -> None:
+    sys_net = _sysfs(
+        tmp_path,
+        enp7s0=dict(device=True, carrier=1, address="34:5a:60:ce:bc:3a"),
+        enp9s0=dict(device=True, carrier=1),
+        enp12s0f4u2u1=dict(device=True, carrier=0),
+        wlp6s0=dict(device=True, wireless=True, carrier=1, address="dc:56:7b:84:35:87"),
+        cilium_host=dict(carrier=1, address="5e:7f:36:55:c2:d2"),
+        lo=dict(carrier=1, address="00:00:00:00:00:00"),
+    )
+    route = ROUTE.replace("enp7s0\t00000000", "enp9s0\t00000000")
+    assert health.wired_with_carrier(sys_net, "wlp6s0", route) == (
+        ("enp7s0", False),
+        ("enp9s0", True),
+    )
+    # The default route's own interface is never its own idle leg.
+    assert health.wired_with_carrier(sys_net, "enp9s0", route) == (("enp7s0", False),)
+    assert health.wired_with_carrier(sys_net, "wlp6s0", None) is None
+    assert health.wired_with_carrier(str(tmp_path / "absent"), "wlp6s0", route) is None
+    assert health.read_own_macs(sys_net) == {
+        "34:5A:60:CE:BC:3A": "enp7s0",
+        "DC:56:7B:84:35:87": "wlp6s0",
+        "5E:7F:36:55:C2:D2": "cilium_host",
+    }
+    assert health.read_own_macs(str(tmp_path / "absent")) is None
+
+
+def test_the_live_reader_fills_the_new_terms_from_sysfs_and_the_journal(tmp_path) -> None:
+    real = health.read_hostnet(sys_net=_sysfs(tmp_path, enp7s0=dict(device=True, carrier=1)))
+    assert real.own_macs == {} and real.wired_idle is not None
+    assert real.lease_losses is None or isinstance(real.lease_losses, list)
+    assert (real.lease_losses is None) == (real.conflicts is None) == (real.states is None)

@@ -37,6 +37,8 @@ def test_a_starved_connection_is_named_and_a_roam_is_charged_to_nobody() -> None
     shard = [_line(_ago(m), "kalshi-books-5") for m in (5, 100)]
     got = health.parse_stream_ping([*roam, *ticker, *shard, "-- No entries --"], NOW)
     assert got.lines == 12 + 2 + 46 + 2 and got.whole_path_minutes == 1 and len(got.conns) == 13
+    # The minute itself is kept: HOSTNET pairs a lost DHCP lease against it.
+    assert got.whole_minutes == (_ago(200).replace(second=0, microsecond=0).timestamp(),)
     top = got.conns[0]
     assert (top.label, top.lines, top.own_minutes, top.recent_minutes) == (
         "kalshi-ticker",
@@ -117,6 +119,8 @@ def test_the_fixture_is_the_line_the_daemon_prints() -> None:
     src = inspect.getsource(streamd)
     assert '_log(f"kalshi-{label}: {type(exc).__name__}: {exc}{note}; retry in' in src
     assert '_log(f"poly-books: {type(exc).__name__}: {exc}; retry in' in src
-    assert "stream_ping_line(read_stream_ping(now))" in inspect.getsource(health)
+    main = inspect.getsource(health.main)
+    assert "stream_ping = read_stream_ping(now)" in main
+    assert "stream_ping_line(stream_ping)" in main
     # The starved clause's bar erodes under a long starvation; it must point here.
     assert "STREAMPING row" in inspect.getsource(health._starved_clause)

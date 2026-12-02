@@ -5678,6 +5678,64 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+265. **2026-12-01 18:01:18Z -> 12-02 08:15Z -- the wired leg lost its IPv4
+    routes to an address conflict with the box's OWN WiFi interface, the box
+    ran WiFi-only for 14 h beside a healthy 1 Gb/s cable, and two passes
+    read it as "back on wired"** (class: a controller's DECISION LOG read as
+    the state it controls; and two digest rows -- HOSTNET `0 offline
+    episode(s)`, STREAMPING `19 minute(s) with 10 or more connections at
+    once` -- each true and nothing joining them). The chain, measured
+    12-02 08:15-08:25Z: both legs sit on one /24 with `arp_ignore=0`, so
+    each interface answers ARP for the other's address; NetworkManager's
+    address-conflict probe on `enp7s0` was answered by `wlp6s0` (`device
+    (enp7s0): conflict detected for IP address 192.168.1.64 with host
+    DC:56:7B:84:35:87` at 18:01:18Z, again at the 22:05:14Z renewal; the
+    same thing in the other direction cost the WiFi leg its address at
+    05:22Z, 17:03Z and 17:45Z -- its address went .195 -> .201 -> .102).
+    From 18:01Z `enp7s0` kept its address, its link and a gateway that
+    answers `ping -I enp7s0` in 0.4 ms, and held NO IPv4 route (`ip route
+    show table all`: IPv6 rows only; `nmcli`: `IP4.GATEWAY --`,
+    connectivity `limited`). The collector's `net=` field, which is the
+    kernel's default route at each cycle, reads `wlp6s0` at all 173
+    samples 12-01 18:00Z..12-02 08:20Z and single-sample blips before it.
+    The cost is the stream's: a socket keeps the address it connected
+    from, so once its connections were on the WiFi address every DHCP
+    timeout after a roam (`wlp6s0: activated -> failed (reason
+    'ip-config-unavailable')`) was all 18 Kalshi connections -- 16 of 16
+    such lines 18:02Z..07:59Z within -15..+11 s of 17-31 `keepalive ping
+    timeout` lines, ~70 s of dead path each (45 s of DHCP timer + 16-32 s
+    to the last `connected`), 18.7 min in 14 h and a full books resnapshot
+    after each; the 17 losses before 18:02Z, the stream then on the wired
+    address, cost none. What was read instead: NM's `policy: set 'Wired
+    connection 2' (enp7s0) as default for IPv4 routing and DNS`, 5-10 an
+    hour, from which the 02:15Z entry wrote "route back on wired `enp7s0`
+    at 01:39:10Z". `ip -ts monitor route` across one of them (08:19:58Z)
+    shows what that line moves: the WiFi default route's metric, 600 ->
+    20600 (the connectivity probe's penalty) and back 27 s later, with no
+    route on `enp7s0` before, during or after. It names NM's best DEVICE.
+    A first cut of the fix this pass was built on the same line (time on
+    each leg from one `policy: set` to the next: `enp7s0 11.6 h (53%)`)
+    and was withdrawn before it shipped when the capture contradicted it.
+    Fixed in the digest: `HOSTNET` now carries `N lost DHCP lease(s) ended
+    a connection (...), M within 30 s of a minute in which 10 or more
+    stream connections timed out`, `N address conflict(s) by
+    NetworkManager's probe, M answered by this box's OWN other interface`,
+    and a standing half that says since when (`at each of the last 173
+    collector sample(s), since 12-01 18:00Z (enp7s0 before it)`) and names
+    the idle leg (`while enp7s0 has a link up and NO IPv4 route at all`).
+    `tests/test_health_hostnet.py`, five mutants watched landing, a test
+    that the `policy:` line moves nothing. The repair is the USER's (host
+    network state): `nmcli device reapply enp7s0` puts the routes back;
+    it stays fixed only if the two legs stop answering for each other
+    (`net.ipv4.conf.all.arp_ignore=1` + `arp_announce=2`, or WiFi off
+    while the cable is in). **Rule: a line a controller logs when it
+    DECIDES is not a reading of what the kernel DID -- take the state from
+    whoever holds it (`/proc/net/route`, the collector's `net=`, `ip
+    monitor`), and before building an instrument on a log line, capture
+    the thing it claims to move across one occurrence. And when two rows
+    of one digest each describe half of an event, the missing instrument
+    is the join.**
+
 264. **2026-12-02 01:06:18Z -- the flush that ended the full-disk outage was
     the flush that killed the stream: one transaction for the whole
     outage's buffer, +1.06 GB of anon on top of a buffer already near the

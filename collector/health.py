@@ -1533,6 +1533,9 @@ class StreamPing:
     whole_path_minutes: int
     #: Every connection with a timeout line, most own minutes first.
     conns: tuple[ConnPing, ...]
+    #: The whole-path minutes themselves (each minute's start, epoch seconds),
+    #: oldest first: what HOSTNET pairs a lost DHCP lease against.
+    whole_minutes: tuple[float, ...] = ()
 
 
 def parse_stream_ping(
@@ -1572,7 +1575,12 @@ def parse_stream_ping(
             )
         )
     conns.sort(key=lambda c: (-c.own_minutes, c.label))
-    return StreamPing(sum(len(v) for v in by_label.values()), len(whole), tuple(conns))
+    return StreamPing(
+        sum(len(v) for v in by_label.values()),
+        len(whole),
+        tuple(conns),
+        tuple(sorted(minute.timestamp() for minute in whole)),
+    )
 
 
 def read_stream_ping(
@@ -2694,6 +2702,48 @@ ASSOC_LOSS_NEAR_S = 30.0
 # received straight through is said so and is not a no-path span. The bar is
 # the daemon's own: it counts a silence at 2 s (`rx_gap`'s second term).
 HOSTNET_ALIVE_GAP_S = 2.0
+# The leg that loses its address, and the leg NetworkManager took the routes
+# from. The episode half reads NM's global state, which never left
+# CONNECTED_GLOBAL on 2026-12-02 while the stream lost every Kalshi connection
+# sixteen times: the digest printed `0 offline episode(s)` and, three rows
+# down, `19 minute(s) with 10 or more connections at once`. Measured that
+# morning, in order:
+#   * 12-01 18:01:18Z `device (enp7s0): conflict detected for IP address
+#     192.168.1.64 with host DC:56:7B:84:35:87` -- and that MAC is `wlp6s0`,
+#     this box's own WiFi interface. Both legs sit on one /24 with
+#     `arp_ignore=0`, so each answers ARP for the other's address, and NM's
+#     address-conflict probe on one leg is answered by the other. (Again at
+#     the lease renewal, 22:05:14Z; three times on `wlp6s0` with the wired
+#     MAC earlier that day, each costing the WiFi leg its address.)
+#   * From then `enp7s0` held its address, a 1 Gb/s link and a gateway that
+#     answered in 0.4 ms, and NO IPv4 route: the collector's `net=` field
+#     reads `wlp6s0` at all 173 samples 12-01 18:00Z..12-02 08:20Z, single
+#     samples before it.
+#   * A socket keeps the address it connected from, so with the stream's
+#     sockets on WiFi each `activated -> failed (reason
+#     'ip-config-unavailable')` on `wlp6s0` -- its DHCP timer running out
+#     after a roam -- was all of them: 16 of 16 such lines 12-01 18:02Z..12-02
+#     07:59Z sat within -15..+11 s of 17-31 `keepalive ping timeout` lines,
+#     and the 17 before 18:02Z, the stream then on the wired address, beside
+#     none.
+# NOT an instrument: NM's `policy: set '<conn>' (<iface>) as default for IPv4
+# routing` line. It names NM's best DEVICE, and through that morning it named
+# `enp7s0` 5-10 times an hour while `ip monitor route` showed the kernel's
+# only default route staying on `wlp6s0` (metric 600 -> 20600 and back, the
+# connectivity probe's penalty). A status entry dated the route "back on
+# wired at 01:39:10Z" from that line; the kernel never left WiFi. The route's
+# history is the collector's `net=` series (`route_run`), nothing else.
+_LEASE_LOSS_RE = re.compile(
+    r"^(\S+) .*device \((\S+)\): state change: activated -> failed "
+    r"\(reason 'ip-config-unavailable'"
+)
+_CONFLICT_RE = re.compile(
+    r"^(\S+) .*device \((\S+)\): conflict detected for IP address (\S+) with host "
+    r"([0-9A-Fa-f:]{17})\s*$"
+)
+#: A lost lease is read against the stream's whole-path timeout minutes this
+#: far either side of NetworkManager's line (measured offsets -15..+11 s).
+LEASE_LOSS_NEAR_S = 30.0
 
 
 @dataclass(frozen=True)
@@ -2761,6 +2811,112 @@ def parse_assoc_losses(stdout: str) -> list[tuple[float, str]]:
         if ts is not None:
             out.append((ts, m.group(2)))
     return out
+
+
+def parse_lease_losses(stdout: str) -> list[tuple[float, str]]:
+    """`(epoch, iface)` per connection NetworkManager FAILED for want of an IP
+    configuration: its DHCP timer ran out with no lease. Pure."""
+    out: list[tuple[float, str]] = []
+    for line in stdout.splitlines():
+        m = _LEASE_LOSS_RE.match(line)
+        if not m:
+            continue
+        ts = _iso_ts(m.group(1))
+        if ts is not None:
+            out.append((ts, m.group(2)))
+    return out
+
+
+def parse_addr_conflicts(stdout: str) -> list[tuple[float, str, str]]:
+    """`(epoch, iface, answering MAC upper-cased)` per address conflict
+    NetworkManager's probe detected. Pure."""
+    out: list[tuple[float, str, str]] = []
+    for line in stdout.splitlines():
+        m = _CONFLICT_RE.match(line)
+        if not m:
+            continue
+        ts = _iso_ts(m.group(1))
+        if ts is not None:
+            out.append((ts, m.group(2), m.group(4).upper()))
+    return out
+
+
+def lease_loss_clause(hn: HostNet, whole_minutes: tuple[float, ...] | None = None) -> str:
+    """Connections NetworkManager failed for want of a DHCP lease and how many
+    sat beside a whole-path timeout minute on the stream (`whole_minutes`,
+    STREAMPING's; `None` is unread). Empty when there were none. Pure."""
+    losses = hn.lease_losses or []
+    if not losses:
+        return ""
+    by: dict[str, int] = {}
+    for _ts, iface in losses:
+        by[iface] = by.get(iface, 0) + 1
+    legs = ", ".join(f"{iface} x{n}" for iface, n in sorted(by.items()))
+    out = f"; {len(losses)} lost DHCP lease(s) ended a connection ({legs})"
+    if whole_minutes is None:
+        return out + ", stream timeouts unread"
+    hits = sum(
+        1
+        for ts, _iface in losses
+        if any(
+            m <= ts + LEASE_LOSS_NEAR_S and m + 60.0 >= ts - LEASE_LOSS_NEAR_S
+            for m in whole_minutes
+        )
+    )
+    out += (
+        f", {hits} within {LEASE_LOSS_NEAR_S:.0f} s of a minute in which "
+        f"{STREAMPING_WHOLE_PATH_CONNS} or more stream connections timed out"
+    )
+    if hits:
+        out += " (those sockets were on the leg that lost its address)"
+    return out
+
+
+def conflict_clause(hn: HostNet) -> str:
+    """Address conflicts NetworkManager detected, per interface, and how many
+    were answered by one of this box's OWN interfaces (`own_macs`; `None` is
+    unread and claims nothing about whose the MAC is). Empty when there were
+    none. Pure."""
+    conflicts = sorted(hn.conflicts or [])
+    if not conflicts:
+        return ""
+    own = hn.own_macs
+    by: dict[str, list[tuple[float, str]]] = {}
+    for ts, iface, mac in conflicts:
+        by.setdefault(iface, []).append((ts, mac))
+    bits = []
+    for iface, evs in sorted(by.items()):
+        ts, mac = evs[-1]
+        who = mac if own is None or mac not in own else f"{own[mac]}, this box's own interface"
+        when = datetime.fromtimestamp(ts, UTC).strftime("%m-%d %H:%M:%SZ")
+        bits.append(f"{iface} x{len(evs)}, newest {when} answered by {who}")
+    out = f"; {len(conflicts)} address conflict(s) by NetworkManager's probe"
+    if own is None:
+        out += ", own interfaces unread"
+    else:
+        n_own = sum(1 for _ts, iface, mac in conflicts if own.get(mac, iface) != iface)
+        out += f", {n_own} answered by this box's OWN other interface"
+    return out + f" ({'; '.join(bits)})"
+
+
+def route_run(
+    samples: list[tuple] | None, iface: str | None
+) -> tuple[float, int, str | None] | None:
+    """Since when the kernel's default route has been on `iface`, from the
+    collector's `net=` samples (`NetSample`: epoch first, interface second):
+    `(first sample of the newest unbroken run on it, samples in the run, the
+    interface of the sample before the run or None when the run opens the
+    read)`. `None` when there are no samples or the newest is on another
+    interface (the route moved since the last cycle: no claim). Pure."""
+    if not samples or iface is None or samples[-1][1] != iface:
+        return None
+    n = 0
+    for sample in reversed(samples):
+        if sample[1] != iface:
+            break
+        n += 1
+    before = samples[-n - 1][1] if n < len(samples) else None
+    return (samples[-n][0], n, before)
 
 
 def assoc_loss_clause(
@@ -2944,6 +3100,15 @@ class HostNet:
     route_wifi: bool | None
     roams: list[RoamEvent] | None = None
     assoc_losses: list[tuple[float, str]] | None = None
+    #: `(epoch, iface)` per connection failed for want of a DHCP lease.
+    lease_losses: list[tuple[float, str]] | None = None
+    #: `(epoch, iface, answering MAC)` per address conflict NM detected.
+    conflicts: list[tuple[float, str, str]] | None = None
+    #: This box's own interfaces by MAC (upper-cased).
+    own_macs: dict[str, str] | None = None
+    #: Wired interfaces with a link up that do NOT hold the default route,
+    #: each with whether it holds any IPv4 route at all.
+    wired_idle: tuple[tuple[str, bool], ...] | None = None
 
 
 def _journal_window(args: list[str], hours: int) -> str | None:
@@ -2957,6 +3122,46 @@ def _journal_window(args: list[str], hours: int) -> str | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return proc.stdout if proc.returncode == 0 else None
+
+
+def read_own_macs(sys_net: str) -> dict[str, str] | None:
+    """`{MAC upper-cased: interface}` for every interface in sysfs with a
+    hardware address; `None` when sysfs could not be listed. Never raises."""
+    try:
+        names = sorted(p.name for p in Path(sys_net).iterdir())
+    except OSError:
+        return None
+    out = {}
+    for name in names:
+        mac = (_read_text(str(Path(sys_net) / name / "address")) or "").strip().upper()
+        if len(mac) == 17 and mac != "00:00:00:00:00:00":
+            out.setdefault(mac, name)
+    return out
+
+
+def wired_with_carrier(
+    sys_net: str, route_iface: str | None, route_text: str | None
+) -> tuple[tuple[str, bool], ...] | None:
+    """Physical, non-wireless interfaces whose link is up, the default route's
+    own left out, each with whether `/proc/net/route` holds ANY row for it. A
+    physical interface has a `device` link in sysfs (a veth, a bridge or `lo`
+    does not); `carrier` reads `1` with a link partner. `None` when sysfs or
+    the route table could not be read. Never raises."""
+    if route_text is None:
+        return None
+    try:
+        names = sorted(p.name for p in Path(sys_net).iterdir())
+    except OSError:
+        return None
+    routed = {line.split()[0] for line in route_text.splitlines()[1:] if line.split()}
+    out = []
+    for name in names:
+        base = Path(sys_net) / name
+        if name == route_iface or not (base / "device").exists() or (base / "wireless").exists():
+            continue
+        if (_read_text(str(base / "carrier")) or "").strip() == "1":
+            out.append((name, name in routed))
+    return tuple(out)
 
 
 def read_hostnet(hours: int = HOSTNET_WINDOW_H, sys_net: str = "/sys/class/net") -> HostNet:
@@ -2974,6 +3179,10 @@ def read_hostnet(hours: int = HOSTNET_WINDOW_H, sys_net: str = "/sys/class/net")
         links=parse_link_events(kern) if kern is not None else None,
         roams=parse_roam_events(kern) if kern is not None else None,
         assoc_losses=parse_assoc_losses(nm) if nm is not None else None,
+        lease_losses=parse_lease_losses(nm) if nm is not None else None,
+        conflicts=parse_addr_conflicts(nm) if nm is not None else None,
+        own_macs=read_own_macs(sys_net),
+        wired_idle=wired_with_carrier(sys_net, iface, route),
         route_iface=iface,
         route_read=route is not None,
         route_wifi=wifi,
@@ -2985,6 +3194,8 @@ def host_net_line(
     now: float,
     window_h: int = HOSTNET_WINDOW_H,
     rx_periods: tuple[tuple[float, float, float], ...] | None = None,
+    whole_minutes: tuple[float, ...] | None = None,
+    net_samples: list[tuple] | None = None,
 ) -> str:
     """What the uplink did in the window and what path the box is on. Pure.
 
@@ -3080,7 +3291,23 @@ def host_net_line(
     else:
         kind = {True: "WIFI", False: "wired", None: "kind unread"}[hn.route_wifi]
         route = f"default route via {hn.route_iface} ({kind})"
-    return f"{eps} | link: {links}{roam_clause(hn)}{assoc_loss_clause(hn, rx_periods)} | {route}"
+        run = route_run(net_samples, hn.route_iface)
+        if run is not None:
+            since, n, before = run
+            came = f"{before} before it" if before else "the whole read"
+            route += (
+                f" at each of the last {n:,} collector sample(s), since {z(since)[:-4]}Z ({came})"
+            )
+        if hn.route_wifi and hn.wired_idle:
+            route += " while " + ", ".join(
+                f"{name} has a link up and "
+                + ("does not carry it" if routed else "NO IPv4 route at all")
+                for name, routed in hn.wired_idle
+            )
+    return (
+        f"{eps} | link: {links}{roam_clause(hn)}{assoc_loss_clause(hn, rx_periods)}"
+        f"{lease_loss_clause(hn, whole_minutes)}{conflict_clause(hn)} | {route}"
+    )
 
 
 def net_dead_spans(
@@ -6467,11 +6694,17 @@ def main() -> None:
     hostnet = read_hostnet()
     stream_rx = read_stream_rx()
     rx_periods = rx_periods_of(stream_rx)
-    print(
-        f"{'HOSTNET':<10} {'(host)':<{width}}  "
-        f"{host_net_line(hostnet, now.timestamp(), rx_periods=rx_periods)}",
-        flush=True,
+    stream_ping = read_stream_ping(now)
+    whole_minutes = stream_ping.whole_minutes if isinstance(stream_ping, StreamPing) else None
+    net_samples = read_net_series()
+    hostnet_text = host_net_line(
+        hostnet,
+        now.timestamp(),
+        rx_periods=rx_periods,
+        whole_minutes=whole_minutes,
+        net_samples=net_samples,
     )
+    print(f"{'HOSTNET':<10} {'(host)':<{width}}  {hostnet_text}", flush=True)
     hostfs = read_hostfs()
     print(
         f"{'HOSTFS':<10} {'(host)':<{width}}  "
@@ -6507,7 +6740,7 @@ def main() -> None:
         flush=True,
     )
     print(
-        f"{'HOSTTCP':<10} {'(host)':<{width}}  {host_tcp_line(read_net_series())}",
+        f"{'HOSTTCP':<10} {'(host)':<{width}}  {host_tcp_line(net_samples)}",
         flush=True,
     )
     print(
@@ -6515,7 +6748,7 @@ def main() -> None:
         flush=True,
     )
     print(
-        f"{'STREAMPING':<10} {STREAMFLOW_UNIT:<{width}}  {stream_ping_line(read_stream_ping(now))}",
+        f"{'STREAMPING':<10} {STREAMFLOW_UNIT:<{width}}  {stream_ping_line(stream_ping)}",
         flush=True,
     )
     print(
