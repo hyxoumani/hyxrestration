@@ -1899,6 +1899,111 @@ def archive_burn_line(burns: list[ArchiveBurn], free_b: int | None) -> str:
     )
 
 
+# --- ARCHBURN's second half: what the stream daemon WRITES for that growth ----
+# The row above is the archive's NET growth. On 2026-12-02 the stream daemon's
+# own `/proc/<pid>/io` read 348 GB written in an 11.7 h run -- 29.7 GB/h --
+# for an archive that grew 0.40 GB/h. Measured the same pass on a reflink copy
+# of the Wed slot (DuckDB 1.5.2; `book_events` 19.6B rows / ~160k row groups):
+# a write attach's close writes ~17 MB when it touched only a six-row-group
+# table, 76-93 MB when it put TEN rows in `book_events` and 87-95 MB for
+# 105,000 (plus 10 MB of WAL at commit). The checkpoint rewrites row-group
+# metadata for every table the attach touched (and the row-group pointer list
+# for the rest), so the bytes follow the tables' row-group COUNT, not the rows
+# inserted: ~123 MB a production flush, every ~17 s, growing ~2 MB a flush per
+# day of `book_events`. Nobody had read it in bytes since a ~25 MB figure on
+# 11-18; STREAMHOLD carries the same cost in seconds. `write_bytes` is charged
+# when a page is dirtied, so a staged CSV deleted before writeback is in it and
+# also in `cancelled_write_bytes`: the difference is what reached the device.
+
+STREAMWRITES_UNIT = "hyxlab-stream.service"
+STREAMWRITES_MIN_SPAN_H = 1.0  # a run younger than this is its boot, not its rate
+
+
+@dataclass(frozen=True)
+class UnitWrites:
+    """A running unit's block writes over its current run, from `/proc/<pid>/io`
+    summed over its cgroup. `wrote_b` is None when the unit is not running or
+    no process of it could be read; never 0 for an unread unit."""
+
+    unit: str
+    hours: float | None = None
+    wrote_b: int | None = None
+    cancelled_b: int = 0
+
+
+def parse_proc_io(text: str) -> tuple[int, int] | None:
+    """`/proc/<pid>/io` -> (write_bytes, cancelled_write_bytes); None when the
+    file carries no `write_bytes` (unreadable, or not that file)."""
+    vals: dict[str, int] = {}
+    for line in text.splitlines():
+        k, _, v = line.partition(":")
+        if v.strip().isdigit():
+            vals[k.strip()] = int(v)
+    if "write_bytes" not in vals:
+        return None
+    return vals["write_bytes"], vals.get("cancelled_write_bytes", 0)
+
+
+def read_unit_writes(
+    unit: str = STREAMWRITES_UNIT,
+    root: Path = CGROUP_ROOT,
+    proc: Path = Path("/proc"),
+    props: dict[str, str] | None = None,
+) -> UnitWrites:
+    """Sum the unit's processes' write counters; the span is the unit's run."""
+    props = show(unit) if props is None else props
+    if props.get("ActiveState") not in BUSY:
+        return UnitWrites(unit)
+    since = _epoch(props.get("ActiveEnterTimestamp", "")) or _epoch(
+        props.get("ExecMainStartTimestamp", "")
+    )
+    pids = (_read(root / props.get("ControlGroup", "").lstrip("/") / "cgroup.procs") or "").split()
+    wrote = cancelled = 0
+    seen = False
+    for pid in pids:
+        io = parse_proc_io(_read(proc / pid / "io") or "")
+        if io is None:
+            continue
+        seen = True
+        wrote += io[0]
+        cancelled += io[1]
+    if since is None or not seen:
+        return UnitWrites(unit)
+    hours = max(0.0, _time.time() - since) / 3600
+    return UnitWrites(unit, hours, wrote, cancelled)
+
+
+def unit_writes_clause(
+    w: UnitWrites, burns: list[ArchiveBurn], min_span_h: float = STREAMWRITES_MIN_SPAN_H
+) -> str:
+    """What the stream daemon put on the device this run, against the growth
+    of the archive it owns. Pure. The ratio is printed only when both halves
+    were measured; an unread half is said, never priced as zero."""
+    if w.wrote_b is None or w.hours is None:
+        return f"{w.unit} device writes unread (not running, or its /proc io unreadable)"
+    if w.hours < min_span_h:
+        return f"{w.unit} device writes unresolved (this run is only {w.hours * 60:.0f} min old)"
+    net = max(0, w.wrote_b - w.cancelled_b)
+    per_h = net / w.hours
+    text = (
+        f"{w.unit} wrote {net / 1e9:.1f} GB to the device in the {w.hours:.1f} h of this run "
+        f"({per_h / 1e9:.1f} GB/h = {per_h * 24 / 1e9:.0f} GB/day; {w.cancelled_b / 1e9:.1f} GB "
+        "more was deleted before writeback)"
+    )
+    own = next(
+        (b for b in burns if b.name == "hyxstream.duckdb" and b.grew_b is not None and b.hours),
+        None,
+    )
+    if own is None or own.grew_b is None or not own.hours or own.grew_b <= 0:
+        return text + "; its archive's growth is unread, so no ratio"
+    grew_per_h = own.grew_b / own.hours
+    return (
+        f"{text}: x{per_h / grew_per_h:.0f} the {grew_per_h / 1e9:+.2f} GB/h its archive grew "
+        "-- each flush's checkpoint rewrites the row-group metadata of every table it "
+        "touched, whatever it inserted"
+    )
+
+
 @dataclass(frozen=True)
 class HoldReading:
     """Hold per poll and duty cycle over one span of a single shadow run."""
@@ -6717,9 +6822,11 @@ def main() -> None:
         f"{enospc_line(read_enospc(units, now=now.timestamp()), hostfs.free_b)}",
         flush=True,
     )
+    burns = read_archive_burns(now)
     print(
         f"{'ARCHBURN':<10} {'(host)':<{width}}  "
-        f"{archive_burn_line(read_archive_burns(now), hostfs.free_b)}",
+        f"{archive_burn_line(burns, hostfs.free_b)} | "
+        f"{unit_writes_clause(read_unit_writes(), burns)}",
         flush=True,
     )
     print(

@@ -119,3 +119,125 @@ def test_the_digest_prints_the_row_from_the_one_renderer(capsys, monkeypatch) ->
     # The free space is the HOSTFS reading of the same run, not a second stat.
     assert health.archive_burn_line(burns, 8 * GB) in rows[i]
     assert "fills the 8.0 GB free in 20.0 h" in rows[i]
+
+
+# --------------------------------------------------------------------------
+# what the stream daemon WRITES for that growth (2026-12-02)
+#
+# 348 GB written in an 11.7 h run for an archive that grew 0.40 GB/h: each
+# flush's checkpoint rewrites the row-group metadata of every table it touched
+# (~123 MB a flush at 19.6B `book_events` rows), and no line said so in bytes.
+# --------------------------------------------------------------------------
+
+PROC_IO = """rchar: 2031816590392
+wchar: 345628497093
+syscr: 8440598
+syscw: 1693514
+read_bytes: 909094912
+write_bytes: {w}
+cancelled_write_bytes: {c}
+"""
+
+
+def _unit_tree(tmp_path, ios: dict[str, str | None]):
+    """A cgroup with `ios`' pids and a /proc holding each pid's io (None: the
+    process is listed but its io file is gone -- it exited between the reads)."""
+    root, proc = tmp_path / "cg", tmp_path / "proc"
+    cg = root / "user.slice" / "hyxlab-stream.service"
+    cg.mkdir(parents=True)
+    (cg / "cgroup.procs").write_text("".join(f"{pid}\n" for pid in ios))
+    for pid, text in ios.items():
+        (proc / pid).mkdir(parents=True)
+        if text is not None:
+            (proc / pid / "io").write_text(text)
+    return root, proc
+
+
+def _props(monkeypatch, hours: float, state: str = "active") -> dict[str, str]:
+    monkeypatch.setattr(health._time, "time", lambda: 1_000_000.0 + hours * 3600)
+    return {
+        "ActiveState": state,
+        "ActiveEnterTimestamp": "@1000000",  # `show` asks for --timestamp=unix
+        "ControlGroup": "/user.slice/hyxlab-stream.service",
+    }
+
+
+def test_proc_io_is_parsed_and_an_empty_read_is_none() -> None:
+    assert health.parse_proc_io(PROC_IO.format(w=348, c=39)) == (348, 39)
+    assert health.parse_proc_io("") is None
+    assert health.parse_proc_io("rchar: 5\n") is None
+
+
+def test_the_units_writes_are_summed_over_its_processes(tmp_path, monkeypatch) -> None:
+    root, proc = _unit_tree(
+        tmp_path,
+        {"11": PROC_IO.format(w=300 * GB, c=30 * GB), "12": PROC_IO.format(w=48 * GB, c=9 * GB)},
+    )
+    w = health.read_unit_writes(root=root, proc=proc, props=_props(monkeypatch, 11.7))
+    assert (w.wrote_b, w.cancelled_b) == (348 * GB, 39 * GB)
+    assert w.hours == pytest.approx(11.7)
+
+
+def test_a_process_that_exited_between_the_reads_is_left_out(tmp_path, monkeypatch) -> None:
+    root, proc = _unit_tree(tmp_path, {"11": PROC_IO.format(w=300 * GB, c=0), "12": None})
+    w = health.read_unit_writes(root=root, proc=proc, props=_props(monkeypatch, 2.0))
+    assert w.wrote_b == 300 * GB
+
+
+def test_an_unread_unit_is_unread_never_zero(tmp_path, monkeypatch) -> None:
+    root, proc = _unit_tree(tmp_path, {"11": None})
+    unreadable = health.read_unit_writes(root=root, proc=proc, props=_props(monkeypatch, 2.0))
+    stopped = health.read_unit_writes(
+        root=root, proc=proc, props=_props(monkeypatch, 2.0, state="inactive")
+    )
+    for w in (unreadable, stopped):
+        assert w.wrote_b is None
+        assert "device writes unread" in health.unit_writes_clause(w, [])
+
+
+def test_the_clause_prices_the_writes_against_the_archives_growth() -> None:
+    w = health.UnitWrites("hyxlab-stream.service", 10.0, 340 * GB, 40 * GB)
+    burns = [
+        health.ArchiveBurn("hyxstream.duckdb", 10.0, 4 * GB),
+        health.ArchiveBurn("hyxlab.duckdb", 10.0, 1 * GB),
+    ]
+    line = health.unit_writes_clause(w, burns)
+    # What reached the device is write_bytes MINUS the cancelled bytes.
+    assert "wrote 300.0 GB to the device in the 10.0 h of this run" in line
+    assert "(30.0 GB/h = 720 GB/day; 40.0 GB more was deleted before writeback)" in line
+    # ...against the STREAM archive's growth alone, not the sum of both.
+    assert "x75 the +0.40 GB/h its archive grew" in line
+    # #95: every input moves the rendered clause.
+    seen = {line}
+    for bump in ({"hours": 20.0}, {"wrote_b": 400 * GB}, {"cancelled_b": 10 * GB}, {"unit": "x"}):
+        seen.add(health.unit_writes_clause(health.UnitWrites(**{**w.__dict__, **bump}), burns))
+    for bump in ({"hours": 4.0}, {"grew_b": 8 * GB}):
+        changed = [health.ArchiveBurn(**{**burns[0].__dict__, **bump}), burns[1]]
+        seen.add(health.unit_writes_clause(w, changed))
+    assert len(seen) == 7
+
+
+def test_a_young_run_or_an_unread_archive_prints_no_rate_or_ratio() -> None:
+    burns = [health.ArchiveBurn("hyxstream.duckdb", 10.0, 4 * GB)]
+    young = health.UnitWrites("hyxlab-stream.service", 0.4, 30 * GB, 1 * GB)
+    assert "unresolved (this run is only 24 min old)" in health.unit_writes_clause(young, burns)
+    w = health.UnitWrites("hyxlab-stream.service", 10.0, 340 * GB, 40 * GB)
+    for unread in ([], [health.ArchiveBurn("hyxstream.duckdb")]):
+        line = health.unit_writes_clause(w, unread)
+        assert "30.0 GB/h" in line
+        assert line.endswith("its archive's growth is unread, so no ratio")
+    shrinking = [health.ArchiveBurn("hyxstream.duckdb", 10.0, -1 * GB)]
+    assert "no ratio" in health.unit_writes_clause(w, shrinking)
+
+
+def test_the_digest_row_carries_the_clause_from_the_one_renderer(capsys, monkeypatch) -> None:
+    burns = [health.ArchiveBurn("hyxstream.duckdb", 10.0, 4 * GB)]
+    w = health.UnitWrites("hyxlab-stream.service", 10.0, 340 * GB, 40 * GB)
+    monkeypatch.setattr(health, "read_archive_burns", lambda now: burns)
+    monkeypatch.setattr(health, "read_unit_writes", lambda: w)
+    monkeypatch.setattr(health, "read_kernel_oom_window", lambda: None)
+    monkeypatch.setattr(health, "read_hostfs", lambda: health.HostFs(8 * GB, 2000 * GB))
+    monkeypatch.setattr(health, "read_kubelet_window", lambda: None)
+    health.main()
+    row = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("ARCHBURN"))
+    assert row.endswith(" | " + health.unit_writes_clause(w, burns))

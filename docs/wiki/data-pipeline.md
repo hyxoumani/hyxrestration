@@ -1016,6 +1016,34 @@ as unreadable; neither is a zero. First live read 2026-10-28 08:50Z:
   was the only trace of 26 cgroup kills on 12-01/02 -- at least 173.8M
   rows by the last heartbeats -- and the spill-only verdict printed PASS
   (mistakes #266).
+  **What a flush WRITES is the tables' row-group count, not its rows**
+  (measured 2026-12-02 on a reflink copy of the Wed slot, DuckDB 1.5.2,
+  `~/scratch/tmp/ckpt/ckpt_bytes.py`; `book_events` 19.6B rows / ~160k row
+  groups, `stream_ticker` 2.9B / 24k, `stream_trades` 1.8B / 15k). Bytes
+  written at connection close, by what the attach touched: nothing 0 MB;
+  one row in `stream_heartbeats` (six row groups) 16-18 MB; ten rows in
+  `stream_trades` 20 MB; TEN rows in `book_events` 76-93 MB; 105,000 rows
+  in `book_events` 87-95 MB plus 10 MB of WAL at commit. The checkpoint
+  rewrites the row-group metadata of every table the attach changed
+  (~0.5 KB a row group) and the pointer list of the rest (the ~17 MB
+  floor), so a production flush -- all three big tables -- writes ~123 MB
+  beside its ~17 MB staged CSV: sampled live at 0.5 s, six flushes of
+  132-152 MB `write_bytes`, 16-18 MB of each cancelled when the CSV is
+  deleted. The daemon's `/proc/<pid>/io` over its 11.7 h run: 348 GB
+  written, 39.5 GB cancelled = ~26 GB/h = **~630 GB/day reaching the
+  device for an archive growing ~10 GB/day (x66)**, about a third of
+  everything written to the NVMe since boot (2,588 GB in 40.3 h), and it
+  grows ~2 MB a flush (~12 GB/day) per day of `book_events`. The same
+  rewrite is STREAMHOLD's `close` seconds. It is NOT the host's IO stall:
+  over 180 s at 46% `full`, 15% of the stall fell inside the flush windows
+  (22% of the clock; 32% stalled inside them, 50% outside -- a sibling
+  scope was reading 48 MB/s). The digest's `ARCHBURN` row carries the
+  reading since 2026-12-02 (`hyxlab-stream.service wrote N GB to the
+  device in the H h of this run (... GB/day ...): xR the ... its archive
+  grew`). The lever is the archive's LAYOUT (a small head file the daemon
+  flushes into, rolled into the big file once a day, makes the per-flush
+  rewrite follow a day of row groups instead of the archive's), which
+  moves every reader of `book_events` -- a design item, not taken.
   **A holder's refusal is retried once after 2s** (`LOCK_RETRY_SECS`,
   2026-10-27, EXP-1391): 263 of 273 closed episodes over 10-20..27 were
   the shadow's 20s read poll (kernel-measured hold p50 0.167s), each

@@ -939,7 +939,14 @@
   GB/h | ours 0.42 GB/h = 10.0 GB/day`. A free-space series that goes flat
   after a change of ours is the change only if no tenant freed in the
   span: the 10:12Z "the raw copy WAS the burn" was the sibling's recompress
-  handing back 1,374 MB (mistakes #234).
+  handing back 1,374 MB (mistakes #234). Since 2026-12-02 the row ends with
+  what the stream daemon WROTE for that growth, from its own
+  `/proc/<pid>/io` (first reading `wrote 313.1 GB to the device in the 11.9
+  h of this run (26.4 GB/h = 634 GB/day ...): x66 the +0.40 GB/h its
+  archive grew`): every flush's checkpoint rewrites the row-group metadata
+  of each table it touched, ~123 MB whatever it inserted, growing with
+  `book_events`. Size any bench of a write attach by the target's
+  row-group count; a per-flush byte figure is stale a week later.
 - `statvfs` free on btrfs is an estimate: a write fails ENOSPC when METADATA
   cannot grow (chunks full, no unallocated space for another), whatever
   `df` reads. The `HOSTFS` line ends with the split since 2026-11-15
