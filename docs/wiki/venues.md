@@ -96,7 +96,25 @@ Both parabolic: `factor × count × P × (1−P)`, peak at 50¢.
   `quadratic` series (11,040/11,170); ¼-taker on
   `quadratic_with_maker_fees` (130). Resolve via `fees.kalshi_model()`.
 - Polymarket US: taker 0.05, maker REBATE −0.0125.
-- Fee wall: taker-taker cross-venue near 50¢ ≈ 3¢/share — kills naive arb.
+  **Stale as a single rate (re-read 2026-12-02).** The venue's fee page
+  (docs.polymarket.com/trading/fees) is now a table by CATEGORY, same
+  formula, takers only: 0.05 for sports, finance, tech, elections,
+  combos and "other"; **0.01 for economics**, non-election politics,
+  culture, weather, mentions and non-BTC-5/15-min crypto; 0 for
+  geopolitics. The per-market truth is on Gamma: `feeType` and
+  `feeSchedule {rate, exponent, takerOnly, rebateRate}` -- the ten
+  Fed-decision markets read `economics_fees`, rate 0.01, exponent 1,
+  takerOnly, rebateRate 0.25 (a share of fees paid out by a maker
+  programme, not a per-fill credit). `fees.FEE_MODELS["polymarket"]` is
+  still the 0.05 / −0.0125 pair: 5x too high for an economics market and
+  a rebate the venue does not pay per fill. No simulator path charges a
+  Polymarket fill today (book replay is Kalshi-only), so nothing
+  archived is wrong; a reader that prices a Polymarket leg takes the
+  market's own schedule (`simulator.run_xvenue_fed.P_FEE` does) and the
+  model wants a per-market rate before the first Polymarket fill.
+- Fee wall: taker-taker cross-venue near 50¢ ≈ 3¢/share at the 0.05
+  rate — **≈ 2¢ for an economics market (0.07 + 0.01), ≈ 0.4¢ at a 5¢
+  tail**. Still the Kalshi leg's wall; no longer "kills it" by itself.
 
 ## Other data sources
 

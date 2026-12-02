@@ -762,6 +762,29 @@ structure — see [venues](venues.md)).
    New Zealand 12-07..08, ...), whose Kalshi series are not streamed
    either; March / April 2027 Fed (add when January closes). Still no
    price has been read for a pair.
+   **REGISTERED 2026-12-02, before any price was read
+   (`docs/hyxpredict/prereg_xvenue_fed_decision.md`, XVenueLock v1;
+   `simulator.xvenue`, `simulator.run_xvenue_fed`):** the measurement is
+   a book-state one, not a traded rule -- for each of the five December
+   buckets, buy one outcome on one venue and its complement on the
+   other, both legs walked to 100, both taker fees in; an OPPORTUNITY is
+   a run of net edge >= 1c lasting >= 2 s (runs of one lock under 60 s
+   apart merged). Window 12-02 15:00Z to Kalshi's 12-09 18:59Z close,
+   read from a backup slot. LEAD iff >= 10 opportunities on >= 3 UTC
+   dates in >= 2 buckets; under 50% joint coverage INVALID-COVERAGE (the
+   January meeting, reserved unread, becomes primary); else NULL, which
+   closes taker-taker locks on the whole central-bank class with no
+   rescue. A LEAD licenses no capital: it opens Polymarket fills in the
+   simulator and a forward traded-rule registration on January. **The
+   scorer is gated on the user's rule check mechanically** -- it scores
+   only buckets named in `watchlist.json` `cross_venue_pairs` and today
+   prints `GATED: no registered bucket is in watchlist.json
+   cross_venue_pairs` without opening a file. `--watch` (ungated, counts
+   only, no price column) reads rows landed per leg from the newest slot.
+   The "expect fee-wall null (~3c)" above was priced on a stale
+   Polymarket rate: the venue's own schedule for these markets is 0.01,
+   so the wall is ~2c at mid and ~0.4c at a 5c tail (venues.md, Fees).
+   The null is still the expectation; it is less of a foregone one.
 5. **News-lag event studies** — pattern first (B4+atlas), strategy only
    if one shows at daily horizons (GDELT honesty caps sub-daily).
 

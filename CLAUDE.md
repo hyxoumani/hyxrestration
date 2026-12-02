@@ -80,6 +80,11 @@ SYSTEMD_UNIT_PATH=$PWD/scripts/systemd:/etc/systemd/user:/usr/lib/systemd/user \
 # gate only -- never replays, prints no PnL (mistakes #241).
 HYXLAB_BACKUP_DIR=/home/devs/hyx-backups .venv/bin/python -m simulator.run_econ_claims --watch
 
+# Pre-registered cross-venue Fed-decision read: rows landed per leg from the
+# newest backup slot. Counts only, no price column; the read itself is gated
+# on the user's pair check (watchlist.json cross_venue_pairs) and prints GATED.
+HYXLAB_BACKUP_DIR=/home/devs/hyx-backups .venv/bin/python -m simulator.run_xvenue_fed --watch
+
 # Interactive market-replay UI (paper trading; http://127.0.0.1:8877)
 .venv/bin/python -m simulator.simui
 ```
