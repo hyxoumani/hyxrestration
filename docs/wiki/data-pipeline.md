@@ -995,7 +995,11 @@ as unreadable; neither is a zero. First live read 2026-10-28 08:50Z:
   quoting the trade channel alone mis-sized both buffer constants by 2.4x,
   mistakes #58); Poly
   books for the top-50 volume markets' tokens + any watchlist pairs
-  (hourly refresh). Flushes every 15 s;
+  + the watchlist's `polymarket_book_markets` (books only, condition
+  ids resolved through Gamma; since 2026-12-02, first the ten Dec/Jan
+  Fed-decision markets -- no pair claimed; the journal prints `N of M
+  watchlist book market(s) open and resolved to tokens` when that
+  changes) (hourly refresh). Flushes every 15 s;
   `--smoke N` for a bounded live test. **Watch disk**: observed rate
   extrapolates to low-single-GB/day; parquet rotation is the lever if
   it bites. Box uptime now matters — stream data is unrecoverable.

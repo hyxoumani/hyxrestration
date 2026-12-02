@@ -747,6 +747,21 @@ structure — see [venues](venues.md)).
    move in the sample was 25 bps, so the bucket EDGES (Kalshi "1-25bps"
    vs "25 bps", ">25bps" vs "50+ bps") are untested and remain the
    user's rule check. A pair is a pair of condition ids, never titles.
+   **Forward books no longer wait for the pair, 2026-12-02:** the stream's
+   Polymarket universe was the top 50 by volume plus verified pairs (none),
+   and the five December Fed-decision markets ranked 64 / 79 / 81 / 88 and
+   past 100 ($12-22M each) -- Kalshi's `KXFEDDECISION` side was streamed
+   and the other side was not, a week before the 12-09 meeting.
+   `watchlist.json` gained `polymarket_book_markets`, BOOKS ONLY (the twin
+   of `kalshi_book_series`): the ten condition ids of the December 2026 and
+   January 2027 Fed-decision markets, books held from the stream restart
+   of 12-02. No pair is entered and none is claimed -- `polymarket_pairs`
+   and `cross_venue_pairs` stay empty and the user's rule check (bucket
+   edges, source) still gates any measurement that treats the two as one
+   question. Not added: the other central banks (India 12-04, Australia /
+   New Zealand 12-07..08, ...), whose Kalshi series are not streamed
+   either; March / April 2027 Fed (add when January closes). Still no
+   price has been read for a pair.
 5. **News-lag event studies** — pattern first (B4+atlas), strategy only
    if one shows at daily horizons (GDELT honesty caps sub-daily).
 

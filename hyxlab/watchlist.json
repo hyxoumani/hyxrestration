@@ -1,5 +1,5 @@
 {
-  "_comment": "Collector watchlist. kalshi_series are polled open+settled each cycle; polymarket_pairs are CLOB token pairs [market_id, yes_token, no_token] added manually when a cross-venue pair is human-verified; nws_stations are keys into hyxlab.venues.nws.STATIONS. kalshi_book_series (2026-10-20 coverage expansion) are BOOKS ONLY: the stream daemon holds orderbook_delta for their open markets beside kalshi_series', and the REST collector never reads this key -- phase 1 = the top taker-dollar non-combo series on the 10-12..10-18 tape plus every daily-temperature series traded on the 10-16..10-22 tape that kalshi_series lacks. kalshi_book_shard_max = markets per books connection (placeholder until the venue's per-subscription cap is measured). kalshi_{ticker,lifecycle}_include_mve = keep KXMVE combo rows in stream_ticker/stream_lifecycle (default false).",
+  "_comment": "Collector watchlist. kalshi_series are polled open+settled each cycle; polymarket_pairs are CLOB token pairs [market_id, yes_token, no_token] added manually when a cross-venue pair is human-verified; nws_stations are keys into hyxlab.venues.nws.STATIONS. kalshi_book_series (2026-10-20 coverage expansion) are BOOKS ONLY: the stream daemon holds orderbook_delta for their open markets beside kalshi_series', and the REST collector never reads this key -- phase 1 = the top taker-dollar non-combo series on the 10-12..10-18 tape plus every daily-temperature series traded on the 10-16..10-22 tape that kalshi_series lacks. kalshi_book_shard_max = markets per books connection (placeholder until the venue's per-subscription cap is measured). kalshi_{ticker,lifecycle}_include_mve = keep KXMVE combo rows in stream_ticker/stream_lifecycle (default false). polymarket_book_markets (2026-12-02) are BOOKS ONLY, the Polymarket twin of kalshi_book_series: condition ids whose books the stream daemon holds beside the top-volume page, with NO claim that anything pairs (polymarket_pairs / cross_venue_pairs stay empty until a pair is human-verified). First entries: the five December 2026 and five January 2027 Fed-decision markets (decrease 25 / decrease 50+ / increase 25 / increase 50+ / no change, in that order per meeting), the other venue's side of KXFEDDECISION, which ranked 64-88 by volume (outside the top 50) a week before the 12-09 meeting.",
   "kalshi_series": [
     "KXHIGHNY", "KXHIGHCHI", "KXHIGHMIA", "KXHIGHAUS", "KXHIGHDEN",
     "KXLOWTMIA", "KXLOWTNYC", "KXLOWTATL", "KXLOWTPHX", "KXLOWTPHIL",
@@ -32,6 +32,18 @@
   "kalshi_ticker_include_mve": false,
   "kalshi_lifecycle_include_mve": false,
   "polymarket_pairs": [],
+  "polymarket_book_markets": [
+    "0xf17ad24eb4ad57926495b114149c765b9b95bc286eadc91cbbfa901ceb10d0b8",
+    "0xb9aee520bf51ac5f00b5c43e54ef9245bc9fcdef866ce8a33025f9a441cc651d",
+    "0x8a4196617dcb703e49d9bb36d3847bf6a75fd364dbd19f8d408ac944bf1a03d8",
+    "0xa5f8a44504de30fa36fff2406b2b27b3d15476ed50448e4fc3ead4861d8a5e3e",
+    "0x723822eb2b143cee54c0bd7c1efba322b21f0051984c266df8879c394f1011c0",
+    "0x0bbe79a986a3f84ea82ebe714159fcfaa488f80df878599e2cd9297ea57ee60f",
+    "0xfd0fb47daa40f79ed1bd8a0645d028c4583391b70860e4447f93b3b9fe797865",
+    "0x50642b28be893e8752649e9ae6d687558fc5dcfeeecd10713cf59ef6ea0edce4",
+    "0x21cd6160d9de634104b719d50afa4a8ebfa3d0cd10609bf752c77b66f7bbd6a7",
+    "0xf6e7c89ec4b5d3c887ed9b70dfbcac9392e287367783ce475d32e8c16ed9f61c"
+  ],
   "cross_venue_pairs": [],
   "nws_stations": ["NYC", "CHI", "MIA", "AUS", "DEN"]
 }

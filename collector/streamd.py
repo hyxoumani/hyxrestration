@@ -1633,6 +1633,9 @@ class Daemon:
     ) -> None:
         self.store = store
         self.watchlist = watchlist
+        # Condition ids of `polymarket_book_markets` last resolved to tokens;
+        # None until the first read, so the first reading is always logged.
+        self._poly_book_found: set[str] | None = None
         # Raw-frame copy; None (tests, `--raw-frames ''`) keeps nothing.
         self.raw = raw
         self.books: BookCoverage | None = None
@@ -2373,20 +2376,64 @@ class Daemon:
                     shard.ws, shard.sid = None, None
 
     def _poly_token_set(self) -> list[str]:
-        """Watchlist pair tokens + top-volume markets' tokens (data-first:
-        stream the busiest books even before any pair is hand-verified)."""
+        """Watchlist pair tokens + the watchlist's BOOKS-ONLY markets + the
+        top-volume markets' tokens (data-first: stream the busiest books even
+        before any pair is hand-verified).
+
+        `polymarket_book_markets` (2026-12-02) is the Polymarket twin of
+        `kalshi_book_series`: condition ids whose books are held with no
+        claim that anything pairs. It exists because the top-volume page
+        stops at rank 50 and the December 2026 Fed-decision markets -- the
+        other venue's side of `KXFEDDECISION-26DEC`, which IS streamed --
+        ranked 64, 79, 81 and 88 a week before the meeting: a forward book
+        that is not captured before the event cannot be captured after it.
+        Condition ids, resolved to tokens here, because a token pair in the
+        file says nothing a reader can check against the archive's
+        `markets.market_id`.
+
+        One `try` for both Gamma reads ON PURPOSE: the caller resubscribes
+        to whatever set comes back, so a set built from one read that
+        succeeded and one that failed would drop the other read's books
+        until the next refresh. Both or neither.
+        """
         pairs = self.watchlist.get("polymarket_pairs", [])
         assets = {tok for pair in pairs for tok in pair[1:3]}
+        wanted = {str(c) for c in self.watchlist.get("polymarket_book_markets", [])}
         try:
             from collector.venues import polymarket as poly
 
+            found: set[str] = set()
+            fresh: set[str] = set()
+            if wanted:
+                rows = poly.get_gamma_markets(condition_ids=sorted(wanted), limit=len(wanted))
+                for m in rows:
+                    # Only a row that IS one of the ids asked for: a filter
+                    # the API ignored returns its default page instead.
+                    tp = poly.token_pair(m) if m.get("conditionId") in wanted else None
+                    if tp and not m.get("closed"):
+                        found.add(m["conditionId"])
+                        fresh.update(tp)
             top = poly.iter_markets_by_volume(
                 0.0, max_pages=1, want_top_n=True
             )  # one page, vol-desc: truncation IS the request here
             for m in top[:POLY_TOP_MARKETS]:
                 tp = poly.token_pair(m)
                 if tp:
-                    assets.update(tp)
+                    fresh.update(tp)
+            assets |= fresh
+            if found != self._poly_book_found:
+                # Said when it CHANGES (boot, a market closing), not hourly.
+                missing = sorted(wanted - found)
+                _log(
+                    f"poly-books: {len(found)} of {len(wanted)} watchlist book market(s) open "
+                    "and resolved to tokens"
+                    + (
+                        f"; not open or not served: {', '.join(c[:12] for c in missing)}"
+                        if missing
+                        else ""
+                    )
+                )
+                self._poly_book_found = found
         except Exception as exc:
             _log(f"poly-books: top-volume refresh failed: {exc}")
         return sorted(assets)
@@ -2397,7 +2444,10 @@ class Daemon:
         assets = await _fetch_until_nonempty(
             self._poly_token_set, "poly-books", "token set (watchlist empty, Gamma unreachable)"
         )
-        _log(f"poly-books: {len(assets)} tokens (top {POLY_TOP_MARKETS} by volume + pairs)")
+        _log(
+            f"poly-books: {len(assets)} tokens (top {POLY_TOP_MARKETS} by volume + pairs + "
+            f"{len(self._poly_book_found or ())} watchlist book market(s))"
+        )
         backoff, last_recv, first = 1.0, None, True
         beat = self.hb.beat("polymarket", "market", "poly-books")
         while True:
