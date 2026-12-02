@@ -1,6 +1,6 @@
 # Pre-registration: cross-venue locked edge on the December 2026 Fed decision (XVenueLock v1)
 
-**Registered 2026-12-02 20:38Z, BEFORE any price of these markets was
+**Registered 2026-12-02 20:37Z (commit `33a1c45`), BEFORE any price of these markets was
 read and seven days before the window closes.** Both venues' books for
 the five December buckets have been landing in the stream archive since
 the 14:54Z restart of the same day (Kalshi's since 11-05); nothing below

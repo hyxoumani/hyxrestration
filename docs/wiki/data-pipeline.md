@@ -1048,6 +1048,47 @@ as unreadable; neither is a zero. First live read 2026-10-28 08:50Z:
   flushes into, rolled into the big file once a day, makes the per-flush
   rewrite follow a day of row groups instead of the archive's), which
   moves every reader of `book_events` -- a design item, not taken.
+  **What the archive's growth is made of, and what a RETENTION would do
+  to it (measured 2026-12-02 20:40-20:47Z on reflink copies of the Wed
+  slot in 6G transient units, stable venv, DuckDB 1.5.2; scripts and
+  outputs in `~/scratch/tmp/ret/` and `~/scratch/tmp/stream_cost.py`; the
+  copies are deleted).** Composition over 11-22..11-28, the last seven
+  normal days (counts only): 497M rows a day -- `book_events` 419M (84%),
+  `stream_ticker` 62.5M (13%), `stream_trades` 15.3M (3%) -- about 6.0
+  GB/day of books at ~14.3 B/row and ~3.5 GB/day of ticker + trades at
+  ~45: the two small tables are a third of the bytes. Books by series
+  over the week: KXBTCD 15.2%, KXBTC15M 12.8%, KXNCAAFSPREAD 9.0%,
+  KXNBASPREAD 5.0%, KXETH15M 4.7%, KXNBATOTAL 4.5%, KXNBAPTS 3.9%, all
+  of Polymarket 3.4%; seven Kalshi series are 55%, sixteen groups 79% of
+  111. Read a WEEK: on Saturday 11-28 alone KXNCAAFSPREAD was 28.4% and
+  KXBTCD 4.1%. The ticker has no head (5,583 series, the top sixteen
+  28.9%); trades are KXBTC15M 25.1% and KXMVECROSSCATEGORY 17.0%.
+  Retention = `DELETE FROM book_events WHERE recv_ts < bound`, one
+  transaction per bound, checkpointed at commit. (1) **Cheap in time:**
+  54 chunks of 4.7M-314M rows took 1.9-4.7 s each and wrote 56-86 MB
+  each, no WAL left behind; everything older than 30 days (5.33B rows,
+  < 11-02) went in about 2.3 min of write attach in total. (2) **Bounded
+  per transaction, not in total:** at `memory_limit` 3 GB a 314M-row
+  delete passes (peak RSS 3.65-3.87 GB) and a 1.03B-row one raises
+  `OutOfMemoryException: failed to pin block` and rolls back clean -- a
+  retention deletes by the 6 h, never "everything older than". (3) **The
+  blocks are freed INSIDE the file and reused; the file does not
+  shrink:** `free_blocks` 58 -> 377,487 of 1,942,560 (92.2 GiB; 14.5
+  B/row for rows before 10-21, 20.0 for 10-21..11-02, the pre-#178
+  order) with the file at 509.23 GB throughout, and a 20M-row append
+  after the deletes took 940 free blocks and left `total_blocks` where
+  it was. So a 30-day retention on books alone stops the file growing
+  for ~10 days (99 GB at 9.8 GB/day) and then holds the book share flat;
+  it returns nothing to the filesystem. (4) **It is the flush and reader
+  lever too:** on the retained copy (159.6k -> 116.4k row groups, -27%) a
+  production-sized write attach (105,000 rows) closes in 1.09-1.14 s
+  against 1.56-1.70 and writes 71-72 MB against 97-99 -- 0.61 KB a row
+  group on both sides, no floor for the table touched -- and a bounded
+  read attach holds 1.02-1.04 s against 1.17-1.19. NOT taken: deleting
+  archived books is irreversible and the user's call, and the raw frames
+  that could rebuild a window are 14 days deep. Untested: the same on
+  `stream_ticker` / `stream_trades`, and where it would run (the daemon
+  owns the file, so inside `streamd` or with it stopped).
   **A holder's refusal is retried once after 2s** (`LOCK_RETRY_SECS`,
   2026-10-27, EXP-1391): 263 of 273 closed episodes over 10-20..27 were
   the shadow's 20s read poll (kernel-measured hold p50 0.167s), each
