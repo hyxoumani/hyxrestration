@@ -1,0 +1,8 @@
+[Unit]
+Description=hyxlab cross-venue registration watch daily 03:57 UTC (27 min after the 03:30Z backup whose slot it reads; after the 03:52Z econ watch; before the 04:15Z poly sweep; 120s past the collector's 03:55 tick)
+[Timer]
+OnCalendar=*-*-* 03:57:00 UTC
+AccuracySec=1s
+Persistent=true
+[Install]
+WantedBy=timers.target

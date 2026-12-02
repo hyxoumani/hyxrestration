@@ -2051,6 +2051,15 @@ ingestion behind a `FeatureView` as-of API.
 
 ## Signal feeds & backups (B4, 2026-07-11/12)
 
+- `hyxlab-xvwatch.timer` (daily 03:57 UTC; since 2026-12-02): rows landed
+  per REGISTERED leg of the cross-venue Fed-decision measurement (5 Kalshi
+  tickers, 10 Polymarket tokens; `docs/hyxpredict/prereg_xvenue_fed_decision.md`)
+  from the newest backup slot -- `simulator.run_xvenue_fed --watch`, counts
+  and instants only, no price or size column, never the live archive. Exit 1
+  (a FAILED unit, its STALE / MISSING line on the digest's RECENT row) while
+  a leg has no row in the newest 24 h of the slot: a book not captured
+  before the 12-09 18:59Z close cannot be collected after it. Quiet once the
+  window's last slot is 36 h past; disable the timer after the read.
 - `hyxlab-econwatch.timer` (daily 03:52 UTC; since 2026-11-24): counts the
   EconClaimsRW pre-registration's scorable and lost events on the newest
   backup slot (`simulator.run_econ_claims --watch`; no replay, no PnL); red

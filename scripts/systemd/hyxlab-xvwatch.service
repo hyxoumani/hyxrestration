@@ -1,0 +1,26 @@
+[Unit]
+Description=hyxlab cross-venue Fed-decision registration watch (rows landed per registered leg; counts only -- no price column, no edge)
+[Service]
+Type=oneshot
+# 220: batch dies before the capture daemons, see hyxlab-divergence.service.
+OOMScoreAdjust=220
+WorkingDirectory=/home/devs/workspace/hyxrestration-stable
+# The subject is the stream archive as of the 03:30Z backup: the newest slot
+# is read and the live file is never attached (the module has no live path),
+# so this unit holds nothing streamd writes. No slot yet -> one line, exit 0.
+Environment=HYXLAB_BACKUP_DIR=/home/devs/hyx-backups
+# The registered read (never this unit: --watch writes no file) reports into
+# the shared root, not the stable worktree's own reports/.
+Environment=HYXLAB_REPORTS_DIR=/home/devs/workspace/hyxrestration/reports
+# Exit 1 while a registered leg (5 Kalshi tickers, 10 Polymarket tokens;
+# docs/hyxpredict/prereg_xvenue_fed_decision.md) has no row in the newest
+# 24 h of the slot: a book not captured before 12-09 18:59Z cannot be
+# collected after it, and the digest's RECENT line then quotes the STALE /
+# MISSING line. Quiet (exit 0) once the window's last slot is 36 h past.
+ExecStart=/home/devs/workspace/hyxrestration-stable/.venv/bin/python -u -m simulator.run_xvenue_fed --watch
+# MEASURED 2026-12-02 on hyxstream.Wed.duckdb: a 2 h span 1.3 s wall, peak
+# RSS 1.66 GiB (the 1 GiB pool plus the scan's share); the full 172 h span is
+# ~2 min of the same bounded scan. Bounds are that with room.
+TimeoutStartSec=15min
+MemoryMax=6G
+ExecStopPost=/home/devs/workspace/hyxrestration-stable/scripts/cgmem.sh

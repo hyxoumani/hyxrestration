@@ -92,7 +92,8 @@ HYXLAB_BACKUP_DIR=/home/devs/hyx-backups .venv/bin/python -m simulator.run_xvenu
 Scheduled (systemd user units, run from the stable worktree; canonical
 files in `scripts/systemd/`, installed by `scripts/promote.sh`): timers
 `hyxlab-collect` (5 min), `hyxlab-poly-sweep` (04:15 UTC),
-`hyxlab-econwatch` (03:52 UTC, pre-reg sample count), `hyxlab-sweep`
+`hyxlab-econwatch` (03:52 UTC, pre-reg sample count), `hyxlab-xvwatch`
+(03:57 UTC, registered cross-venue legs' row count), `hyxlab-sweep`
 (06:10 UTC), `hyxlab-qa` (10:00 UTC), `hyxlab-atlas`
 (weekly Mon 02:48 UTC, both sweeps idle); daemons
 `hyxlab-stream` and `hyxlab-shadow`. DuckDB is single-writer — ad-hoc

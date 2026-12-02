@@ -226,8 +226,9 @@ def test_watch_counts_rows_per_leg_and_selects_no_price(tmp_path):
     assert "price" not in rx.WATCH_SQL and "qty" not in rx.WATCH_SQL
     path = _slot(tmp_path, _rows())
     with rx.held_attach(path) as conn:
-        lines = rx.watch(conn, [B, B2], t(-60), t(3600))
+        lines, stale = rx.watch(conn, [B, B2], t(-60), t(3600))
     text = "\n".join(lines)
+    assert stale == ["cut25 kalshi", "cut25 polymarket yes", "cut25 polymarket no"]
     assert "hold kalshi" in text and "snap 2 row(s) at 1 instant(s)" in text
     assert "hold polymarket no" in text and "delta 4 row(s) at 4 instant(s)" in text
     assert "cut25 kalshi             NO ROWS" in text
@@ -238,7 +239,43 @@ def test_watch_reads_the_newest_slot_and_never_the_live_archive(tmp_path, capsys
     path = _slot(tmp_path, _rows())
     stamp = (rx.SEED_FROM + timedelta(hours=13)).replace(tzinfo=rx.UTC).timestamp()
     os.utime(path, (stamp, stamp))
-    assert rx.main(["--watch", "--backup-dir", str(tmp_path)]) == 0
+    assert rx.main(["--watch", "--backup-dir", str(tmp_path)]) == 1  # every leg stale
     out = capsys.readouterr().out
     assert "WATCH (no price read): hyxstream.Thu.duckdb" in out
     assert "0 of 15 registered leg(s) have rows" in out  # synthetic ids are not the registered ones
+
+
+def test_watch_calls_a_leg_stale_when_it_stopped_landing_inside_the_span(tmp_path):
+    """Cumulative rows hide a leg that died yesterday: every leg of `hold`
+    has rows, and only the Kalshi leg has one in the newest 24 h."""
+    rows = _rows() + [_k(t(40 * 3600), "delta", "yes", 0.30, 1, 9)]
+    with rx.held_attach(_slot(tmp_path, rows)) as conn:
+        lines, stale = rx.watch(conn, [B], t(-60), t(41 * 3600))
+    text = "\n".join(lines)
+    assert stale == ["hold polymarket yes", "hold polymarket no"]
+    assert "3 of 3 registered leg(s) have rows" in text and "MISSING" not in text
+    assert "STALE, no row in the last 24 h of the span: hold polymarket yes, hold" in text
+    assert "last 24 h: 1 row(s)" in text and "last 24 h: 0 row(s)" in text
+
+
+def _watch_exit(tmp_path, monkeypatch, taken, stale):
+    root = tmp_path / f"slots{len(list(tmp_path.iterdir()))}"  # one directory per call
+    root.mkdir()
+    path = _slot(root, _rows())
+    stamp = taken.replace(tzinfo=rx.UTC).timestamp()
+    os.utime(path, (stamp, stamp))
+    monkeypatch.setattr(rx, "watch", lambda *a, **k: (["  (stubbed)"], stale))
+    return rx.main(["--watch", "--backup-dir", str(root)])
+
+
+def test_the_watch_unit_fails_on_a_stale_leg_while_the_window_can_still_be_fixed(
+    tmp_path, monkeypatch
+):
+    inside = rx.SEED_FROM + timedelta(days=2)
+    assert _watch_exit(tmp_path, monkeypatch, inside, ["hold kalshi"]) == 1
+    assert _watch_exit(tmp_path, monkeypatch, inside, []) == 0
+
+
+def test_the_watch_unit_goes_quiet_after_the_windows_last_slot(tmp_path, monkeypatch):
+    late = rx.WATCH_ALARM_UNTIL + timedelta(hours=1)
+    assert _watch_exit(tmp_path, monkeypatch, late, ["hold kalshi"]) == 0

@@ -24,7 +24,10 @@ Two gates, both mechanical, both checked BEFORE the archive is opened:
    attaches the live archive (ops: a report on a closed window reads a
    slot), so it waits for the first slot taken an hour past Kalshi's close.
 
-`--watch` opens neither gate and selects no price column.
+`--watch` opens neither gate and selects no price column. It is also the
+`hyxlab-xvwatch` unit (daily, on the 03:30Z slot): exit 1 while a registered
+leg has no row in the newest 24 h of the slot, so a leg that stops landing
+inside the window is a FAILED unit on the digest, not a finding at the read.
 """
 
 from __future__ import annotations
@@ -40,12 +43,13 @@ from pathlib import Path
 from hyxlab import lagledger
 from hyxlab.backupslot import Slot, covering_slot
 from hyxlab.fees import FeeModel, kalshi_model
-from hyxlab.store import held_attach
+from hyxlab.reportdir import shared_reports
+from hyxlab.store import attach_wait_block, attach_wait_line, held_attach, reset_attach_waits
 from hyxlab.streamstore import BookEvent
 from hyxlab.watchlist import load_watchlist
 from simulator import xvenue
+from simulator.archivepool import archive_pool
 from simulator.bookreplay import BOOK_COLS
-from simulator.queuescore import archive_pool
 from simulator.xvenue import Bucket, Gap, Opportunity
 
 REGISTRATION = "docs/hyxpredict/prereg_xvenue_fed_decision.md"
@@ -116,6 +120,11 @@ BUCKETS: tuple[Bucket, ...] = (
     ),
 )
 
+#: `--watch` calls a leg STALE when the newest hours of its span hold no row,
+#: and the unit exits 1 on one until the window's last slot has been read.
+WATCH_RECENT = timedelta(hours=24)
+WATCH_ALARM_UNTIL = WINDOW_END + timedelta(hours=36)
+
 #: Hours per ordered read: the sort a slice costs is its own rows only.
 SLICE_HOURS = 12.0
 
@@ -135,7 +144,8 @@ ORDER BY recv_ts, market_id, seq
 
 #: `--watch`: counts and instants only. No price, no size.
 WATCH_SQL = """
-SELECT venue, market_id, kind, count(*), count(DISTINCT recv_ts), min(recv_ts), max(recv_ts)
+SELECT venue, market_id, kind, count(*), count(DISTINCT recv_ts), min(recv_ts), max(recv_ts),
+       count(*) FILTER (WHERE recv_ts >= ?)
 FROM book_events
 WHERE recv_ts >= ? AND recv_ts < ? AND venue = ? AND list_contains(?, market_id)
 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
@@ -330,22 +340,38 @@ def late_hours_of(start: datetime, end: datetime, ledger: str | Path | None = No
 # -- the price-free watch ------------------------------------------------------
 
 
-def watch(conn, buckets: Sequence[Bucket], lo: datetime, hi: datetime) -> list[str]:
-    """Rows landed per registered leg in [lo, hi): counts and instants."""
+def watch(
+    conn, buckets: Sequence[Bucket], lo: datetime, hi: datetime
+) -> tuple[list[str], list[str]]:
+    """Rows landed per registered leg in [lo, hi): counts and instants.
+
+    Returns (lines, stale legs): a leg is STALE when it has no row in the
+    last `WATCH_RECENT` of the span -- a cumulative count cannot see a leg
+    that stopped landing yesterday.
+    """
     legs = {b.kalshi: f"{b.name} kalshi" for b in buckets}
     legs |= {b.poly_yes: f"{b.name} polymarket yes" for b in buckets}
     legs |= {b.poly_no: f"{b.name} polymarket no" for b in buckets}
     tokens = [t for b in buckets for t in (b.poly_yes, b.poly_no)]
+    recent_lo = max(lo, hi - WATCH_RECENT)
     seen: dict[str, list[str]] = {}
+    recent: dict[str, int] = {}
     for venue, ids in (("kalshi", [b.kalshi for b in buckets]), (_P, tokens)):
-        for _v, market, kind, n, instants, first, last in conn.execute(
-            WATCH_SQL, [lo, hi, venue, ids]
+        for _v, market, kind, n, instants, first, last, n_recent in conn.execute(
+            WATCH_SQL, [recent_lo, lo, hi, venue, ids]
         ).fetchall():
             seen.setdefault(market, []).append(
                 f"{kind} {n} row(s) at {instants} instant(s) {first:%m-%d %H:%M}Z..{last:%m-%d %H:%M}Z"
             )
+            recent[market] = recent.get(market, 0) + n_recent
+    hours = (hi - recent_lo).total_seconds() / 3600
     lines = [
-        f"  {label:<24} " + ("; ".join(seen[m]) if m in seen else "NO ROWS")
+        f"  {label:<24} "
+        + (
+            "; ".join(seen[m]) + f" | last {hours:.0f} h: {recent[m]} row(s)"
+            if m in seen
+            else "NO ROWS"
+        )
         for m, label in legs.items()
     ]
     gaps = read_gaps(conn, lo, hi)
@@ -357,11 +383,15 @@ def watch(conn, buckets: Sequence[Bucket], lo: datetime, hi: datetime) -> list[s
         + (f"({', '.join(f'{v} {n}' for v, n in sorted(by_venue.items()))})" if gaps else "")
     )
     missing = [label for m, label in legs.items() if m not in seen]
+    stale = [label for m, label in legs.items() if not recent.get(m)]
     lines.append(
         f"  {len(legs) - len(missing)} of {len(legs)} registered leg(s) have rows"
         + (f" -- MISSING: {', '.join(missing)}" if missing else "")
     )
-    return lines
+    quiet = [label for label in stale if label not in missing]
+    if quiet:
+        lines.append(f"  STALE, no row in the last {hours:.0f} h of the span: {', '.join(quiet)}")
+    return lines, stale
 
 
 # -- entry ---------------------------------------------------------------------
@@ -376,9 +406,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--watch", action="store_true", help="price-free row counts from a slot")
     ap.add_argument("--watchlist", default=None)
     ap.add_argument("--backup-dir", default=None, help="default: $HYXLAB_BACKUP_DIR")
-    ap.add_argument("--out", default="reports/xvenue")
+    ap.add_argument("--out", default=None, help="default: the shared reports root / xvenue")
     args = ap.parse_args(argv)
     now = _now()
+    reset_attach_waits()
 
     if args.watch:
         slot = covering_slot(LIVE_STREAM_DB, SEED_FROM, backup_dir=args.backup_dir)
@@ -392,9 +423,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         with held_attach(slot.path) as conn:
             archive_pool(conn, slot.path)
-            for line in watch(conn, BUCKETS, SEED_FROM, hi):
-                print(line)
-        return 0
+            lines, stale = watch(conn, BUCKETS, SEED_FROM, hi)
+        for line in lines:
+            print(line)
+        # After the release: `held_s` is charged by the close.
+        print(attach_wait_line(attach_wait_block(db=slot.path.name), prefix="[xvenue-fed]"))
+        # A leg not landing is a capture defect with the window still open to
+        # fix it: exit 1 so the digest quotes the line. Past the window's last
+        # slot nothing can be fixed and the unit goes quiet.
+        return 1 if stale and slot.taken <= WATCH_ALARM_UNTIL else 0
 
     wl = load_watchlist(args.watchlist) if args.watchlist else load_watchlist()
     verified = verified_buckets(wl.get("cross_venue_pairs", []))
@@ -419,7 +456,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     report["stream_source"] = str(slot.path)
     report["receive_lag"] = lag_line
     report["buckets_not_verified"] = [b.name for b in BUCKETS if b not in verified]
-    out = Path(args.out)
+    print(attach_wait_line(attach_wait_block(db=slot.path.name), prefix="[xvenue-fed]"))
+    out = Path(args.out) if args.out else shared_reports("xvenue")
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"fed_26dec.{now:%Y%m%dT%H%M%S}.json"
     path.write_text(json.dumps(report, indent=1))

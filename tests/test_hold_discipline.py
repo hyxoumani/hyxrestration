@@ -324,6 +324,11 @@ def test_the_publisher_set_is_the_one_this_rule_was_written_for():
         # file, and held it across the replay too until the hold was scoped.
         "simulator/run_backtest.py",
         "simulator/run_econ_claims.py",
+        # The registered cross-venue read and its daily `--watch` unit
+        # (2026-12-02): both attach a BACKUP SLOT of the stream archive,
+        # never the live file -- but a slot is a file the 03:30Z backup
+        # rotates, and the unit scan cannot tell a slot from the archive.
+        "simulator/run_xvenue_fed.py",
         # The closed fav-long registrations (2026-10-16): run by hand only,
         # but each loads the WHOLE candle table from the 5-minute
         # collector's file through what was a bare `open_retry`.

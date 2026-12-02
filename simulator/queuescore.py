@@ -50,9 +50,12 @@ from hyxlab.store import (
     attach_wait_line,
     held_attach,
     reset_attach_waits,
-    spill_cap,
 )
 from hyxlab.streamstore import BookEvent
+
+# `ARCHIVE_POOL` is re-exported: `bookreplay.copy_out`'s note names it here.
+from simulator.archivepool import ARCHIVE_POOL as ARCHIVE_POOL
+from simulator.archivepool import archive_pool
 from simulator.bookreplay import (
     BOOK_GAPS,
     BookReplayer,
@@ -817,20 +820,6 @@ def fetch_gaps(conn, since: datetime) -> list:
 
 
 CHUNK_ROWS = 65_536
-
-ARCHIVE_POOL = "1GiB"
-
-
-def archive_pool(conn, stream_db: str | Path) -> None:
-    """Lower a one-pass archive reader's DuckDB pool to `ARCHIVE_POOL`.
-
-    The pool is a cache a single pass never re-reads; at the cgroup-derived
-    default (half the cap) it put the econ bracket's hold 139 MB under a 4G
-    unit, and at 1 GiB the same hold peaks 1 GiB lower in the same time
-    (`bookreplay.copy_out`, mistakes #191). The spill bound follows the
-    limit it is derived from."""
-    conn.execute(f"SET memory_limit = '{ARCHIVE_POOL}'")
-    spill_cap(conn, stream_db)
 
 
 def copy_to_scratch(conn, stream_db: str | Path, markets: list[str], since: datetime, name: str):
