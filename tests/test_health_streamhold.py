@@ -243,3 +243,66 @@ def test_overlap_is_two_intervals_and_the_narrowest_run_is_the_address(monkeypat
     assert "hyxlab-qa.service" in both and "hyxlab-divergence.service" not in both
     only = health.stream_hold_line(_longs(monkeypatch, ("10:20:00", 16.0)), runs=nested)
     assert "(hyxlab-divergence.service 11-18 09:50Z-10:30Z:" in only
+
+
+#: The sweeps' own lines, copied from the journal (12-03 10:09:02Z, 11-28
+#: 19:05:08Z) and re-dated onto the fixture day.
+_BURSTS = [
+    "2026-11-18T10:09:02+00:00 hyz python[3433422]: [poly] long flush: held 94.2s after 0.0s"
+    " queued (markets 0.2, stats 1.3, prices 7.6, trades 55.5, sweep_log 0.1, close 0.4) for"
+    " 2565 prices + 7101 trades",
+    "2026-11-18T19:05:08+00:00 hyz python[3226]: [burst] long write burst: held hyxlab.duckdb"
+    " 53.5s [by statement: other 0.1, close 53.3; cpu 0.1s main thread, 0.1s process]",
+    "2026-11-18T10:20:00+00:00 hyz python[3433422]: [poly] 600/19466 | 1 prices, 2 trades",
+    "-- No entries --",
+]
+
+
+def test_long_flushes_are_also_placed_against_the_sweeps_write_bursts(monkeypatch):
+    """The second interval under the first (mistakes #270): the longest
+    QA-window flush of 12-03 also overlaps the poly sweep's 94 s burst on the
+    other archive. Both overlaps are printed; a flush is left to chase only
+    when it overlaps neither."""
+    bursts = health.parse_sweep_bursts(_BURSTS)
+    assert [(b.tag, f"{b.end:%H:%M:%S}", b.held_s) for b in bursts] == [
+        ("poly", "10:09:02", 94.2),
+        ("burst", "19:05:08", 53.5),
+    ]
+    runs = health.parse_batch_run_windows(_RUNS)
+    hold = _longs(monkeypatch, ("10:08:46", 22.6), ("10:10:45", 16.7), ("10:34:11", 16.0))
+    line = health.stream_hold_line(hold, runs=runs, bursts=bursts)
+    assert line.endswith(
+        "; 2 of them overlap a batch run of ours (hyxlab-qa.service 11-18 10:00Z-10:11Z x2: a"
+        " measured daily cost of that run, no lever found, mistakes #270); 1 of them overlap a"
+        " sweep's long write burst on the same device ([poly] 94 s ending 11-18 10:09:02Z: not"
+        " sufficient alone, #270); 1 overlap(s) none -- chase those"
+    ), line
+    # A burst is [end - held, end]: 19:04:14.5 .. 19:05:08. Touching is not overlapping.
+    # (16 s holds: the daemon prints no `long flush:` line under its 15 s floor.)
+    for clock, held, inside in (
+        ("19:04:14", 16.0, False),
+        ("19:04:15", 16.0, True),
+        ("19:05:24", 16.0, False),
+        ("19:05:23", 16.0, True),
+    ):
+        got = health.stream_hold_line(_longs(monkeypatch, (clock, held)), runs=runs, bursts=bursts)
+        assert ("[burst] 54 s ending 11-18 19:05:08Z" in got) is inside, (clock, got)
+        # Outside any batch run: a burst overlap is not "none", and no overlap is.
+        assert got.endswith("; none left to chase" if inside else "(up to 60 min)"), got
+    # A burst that starts on a whole second, touched exactly at its start.
+    whole = health.parse_sweep_bursts(
+        ["2026-11-18T21:01:00+00:00 hyz python[1]: [poly] long flush: held 60.0s after 0.0s queued"]
+    )
+    touching = _longs(monkeypatch, ("21:00:00", 16.0))
+    assert "write burst" not in health.stream_hold_line(touching, runs=runs, bursts=whole)
+    inside = _longs(monkeypatch, ("21:00:01", 16.0))
+    assert "[poly] 60 s ending" in health.stream_hold_line(inside, runs=runs, bursts=whole)
+    # One burst under two flushes is named once; an unreadable journal is said.
+    two = _longs(monkeypatch, ("19:04:40", 16.0), ("19:05:05", 16.0), ("23:00:00", 16.0))
+    got = health.stream_hold_line(two, runs=runs, bursts=bursts)
+    assert got.count("[burst] 54 s") == 1 and "; 2 of them overlap a sweep's long write" in got
+    assert got.endswith("; 1 overlap(s) none -- chase those")
+    unread = health.stream_hold_line(hold, runs=runs, bursts="unreadable")
+    assert (
+        "; overlap with the sweeps' write bursts UNREAD (journal unreadable); 1 overlap" in unread
+    )

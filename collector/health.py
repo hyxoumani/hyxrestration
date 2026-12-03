@@ -1169,29 +1169,123 @@ def read_batch_run_windows(hours: int = STREAMFLOW_WINDOW_H) -> list[BatchRunWin
     return parse_batch_run_windows(text)
 
 
+# The same pairing found a second interval under the first one. The two longest
+# QA-window flushes of the week (12-01 25.8 s, 12-03 22.6 s) each ALSO overlap
+# a long write burst of the poly sweep on `hyxlab.duckdb` -- another file on
+# the same device -- of 142 s and 94 s, the week's two longest. A burst alone
+# is not it: on a quiet morning (11-25 08:21Z, 08:24Z; 65 s and 73 s) the
+# stream's worst flush in the period moved 1.9 -> 3.4 s. Whether QA slows both
+# or the two together make the 20 s is not separable from the journal, so the
+# row prints both overlaps and claims neither as the cause.
+
+#: `[poly] long flush: held 94.2s after ...` (the poly sweep's own flush) and
+#: `[burst] long write burst: held hyxlab.duckdb 53.5s [...]` (`writer_burst`).
+_SWEEP_BURST_RE = re.compile(
+    r" \[(poly)\] long flush: held ([0-9.]+)s| \[(burst)\] long write burst: held \S+ ([0-9.]+)s"
+)
+
+
+@dataclass(frozen=True)
+class SweepBurst:
+    tag: str
+    end: datetime
+    held_s: float
+
+
+def parse_sweep_bursts(lines: list[str] | str) -> list[SweepBurst]:
+    """Pure: the sweeps' own long-burst lines (`-o short-iso`), each printed
+    when its hold on the archive ENDS."""
+    if isinstance(lines, str):
+        lines = lines.splitlines()
+    out = []
+    for line in lines:
+        ts = _short_iso_ts(line)
+        m = _SWEEP_BURST_RE.search(line)
+        if ts is None or m is None:
+            continue
+        out.append(SweepBurst(m.group(1) or m.group(3), ts, float(m.group(2) or m.group(4))))
+    return out
+
+
+def read_sweep_bursts(hours: int = STREAMFLOW_WINDOW_H) -> list[SweepBurst] | str:
+    text = _journal_hourly(
+        [
+            *[a for u in SWEEP_UNITS for a in ("-u", u)],
+            "--utc",
+            "--grep=long flush: held|long write burst: held",
+            "-o",
+            "short-iso",
+        ],
+        hours,
+    )
+    if text is None:
+        return "unreadable"
+    return parse_sweep_bursts(text)
+
+
+def _sweep_burst_clause(
+    long_at: tuple[tuple[datetime, float], ...], bursts: list[SweepBurst] | str | None
+) -> tuple[str, set[int]]:
+    """The clause and the indexes of the long flushes that overlap a burst."""
+    if bursts is None:
+        return "", set()
+    if isinstance(bursts, str):
+        return "; overlap with the sweeps' write bursts UNREAD (journal unreadable)", set()
+    hit: set[int] = set()
+    seen: list[SweepBurst] = []
+    for i, (end, held) in enumerate(long_at):
+        start = end - timedelta(seconds=held)
+        for b in bursts:
+            if start < b.end and end > b.end - timedelta(seconds=b.held_s):
+                hit.add(i)
+                if b not in seen:
+                    seen.append(b)
+    if not hit:
+        return "", hit
+    named = ", ".join(
+        f"[{b.tag}] {b.held_s:.0f} s ending {b.end:%m-%d %H:%M:%SZ}" for b in seen[:3]
+    )
+    more = f", +{len(seen) - 3} more" if len(seen) > 3 else ""
+    return (
+        f"; {len(hit)} of them overlap a sweep's long write burst on the same device"
+        f" ({named}{more}: not sufficient alone, #270)",
+        hit,
+    )
+
+
 def long_flush_overlap_clause(
-    long_at: tuple[tuple[datetime, float], ...], runs: list[BatchRunWindow] | str | None
+    long_at: tuple[tuple[datetime, float], ...],
+    runs: list[BatchRunWindow] | str | None,
+    bursts: list[SweepBurst] | str | None = None,
 ) -> str:
-    """`; N of them overlap a batch run of ours (...); M overlap none`. Empty
-    when there is no long flush or the caller read no runs; an unreadable
-    journal is said, never counted as "overlap none"."""
+    """`; N of them overlap a batch run of ours (...); K of them overlap a
+    sweep's long write burst (...); M overlap none`. Empty when there is no
+    long flush or the caller read no runs; an unreadable journal is said,
+    never counted as "overlap none"."""
     if not long_at or runs is None:
         return ""
     if isinstance(runs, str):
         return "; overlap with our own batch runs UNREAD (journal unreadable)"
+    burst_clause, in_burst = _sweep_burst_clause(long_at, bursts)
     by_run: dict[BatchRunWindow, int] = {}
     alone = 0
-    for end, held in long_at:
+    for i, (end, held) in enumerate(long_at):
         start = end - timedelta(seconds=held)
         # The SHORTEST overlapping run: the narrowest window is the address.
         hits = [r for r in runs if start < r.end and end > r.start]
         if not hits:
-            alone += 1
+            alone += i not in in_burst
             continue
         best = min(hits, key=lambda r: r.end - r.start)
         by_run[best] = by_run.get(best, 0) + 1
+    if not by_run and not in_burst:
+        return (
+            f"; none of them overlaps a batch run of ours (up to {BATCH_RUN_MAX_S / 60:.0f} min)"
+            f"{burst_clause}"
+        )
+    rest = f"; {alone} overlap(s) none -- chase those" if alone else "; none left to chase"
     if not by_run:
-        return f"; none of them overlaps a batch run of ours (up to {BATCH_RUN_MAX_S / 60:.0f} min)"
+        return f"; none of them overlaps a batch run of ours{burst_clause}{rest}"
     # To the NEAREST minute: the start is the end's stamp minus a wall clock
     # printed to the millisecond, so a run started on its 10:00:00 slot reads
     # 09:59:59.7 and would print as 09:59Z.
@@ -1201,10 +1295,9 @@ def long_flush_overlap_clause(
         + (f" x{n}" if n > 1 else "")
         for r, n in sorted(by_run.items(), key=lambda kv: kv[0].start)
     )
-    rest = f"; {alone} overlap(s) none -- chase those" if alone else "; none left to chase"
     return (
         f"; {sum(by_run.values())} of them overlap a batch run of ours ({named}: a measured"
-        f" daily cost of that run, no lever found, mistakes #270){rest}"
+        f" daily cost of that run, no lever found, mistakes #270){burst_clause}{rest}"
     )
 
 
@@ -1384,6 +1477,7 @@ def stream_hold_line(
     hold: StreamHold | None | str,
     hours: int = STREAMFLOW_WINDOW_H,
     runs: list[BatchRunWindow] | str | None = None,
+    bursts: list[SweepBurst] | str | None = None,
 ) -> str:
     """Render the reading. An unmeasured window says so and never prints a
     zero: lines written before the daemon carried the clause hold no reading,
@@ -1421,7 +1515,7 @@ def stream_hold_line(
         longs = (
             f"LONG: {hold.long_n} flush(es) held a whole {STREAMHOLD_LONG_S:.0f} s period or "
             f"more, longest {hold.long_worst_s:.1f} s at {lat}"
-            f"{long_flush_overlap_clause(hold.long_at, runs)}"
+            f"{long_flush_overlap_clause(hold.long_at, runs, bursts)}"
         )
     else:
         longs = f"no flush held a whole {STREAMHOLD_LONG_S:.0f} s period"
@@ -6979,13 +7073,11 @@ def main() -> None:
     )
     stream_hold = read_stream_hold()
     # One more journal read, and only on a day that has a long flush to place.
-    batch_runs = (
-        read_batch_run_windows()
-        if isinstance(stream_hold, StreamHold) and stream_hold.long_at
-        else None
-    )
+    has_long = isinstance(stream_hold, StreamHold) and bool(stream_hold.long_at)
+    batch_runs = read_batch_run_windows() if has_long else None
+    sweep_bursts = read_sweep_bursts() if has_long else None
     print(
-        f"{'STREAMHOLD':<10} {STREAMFLOW_UNIT:<{width}}  {stream_hold_line(stream_hold, runs=batch_runs)}",
+        f"{'STREAMHOLD':<10} {STREAMFLOW_UNIT:<{width}}  {stream_hold_line(stream_hold, runs=batch_runs, bursts=sweep_bursts)}",
         flush=True,
     )
     print(
