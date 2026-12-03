@@ -112,6 +112,12 @@ WRITE_ALLOWED: dict[str, str] = {
         " sort runs off the stream archive (2026-11-13)"
     ),
     "collector/streamd.py::main": "the stream daemon owns hyxstream.duckdb",
+    "collector/streamsplit.py::_burst": (
+        "by-hand DDL on the stream archive under the file's OWNER lock (the daemon"
+        " stopped, or a copy): renames and a view for --split and --roll, bounded"
+        " move-and-delete transactions for --unsplit; one transaction per attach, the"
+        " hold measured and printed (docs/plans/stream-head-split, 2026-12-03)"
+    ),
     "hyxlab/streamstore.py::StreamStore.__init__": "creates its own schema",
     "hyxlab/streamstore.py::StreamStore.flush_outcome": "the daemon's write path",
     "hyxlab/streamstore.py::StreamStore.last_recv_ts": "same connection discipline as flush",
@@ -164,6 +170,17 @@ def _attach_mode(node: ast.Call) -> str | None:
     elif name in ("Store", "StreamStore", "held_store"):
         if len(node.args) > 1:
             return "ro" if _is_true(node.args[1]) else "rw"
+    elif name in ("connect_retry", "held_attach"):
+        # The retry ladder is read-only by default and a read through it is
+        # not an attach by this file's definition. Asked for the file
+        # read-WRITE it takes the writer's lock like any other open, and
+        # until 2026-12-03 no caller did, so nothing looked
+        # (`collector.streamsplit` is the first).
+        literal_rw = any(
+            k.arg == "read_only" and isinstance(k.value, ast.Constant) and k.value.value is False
+            for k in node.keywords
+        )
+        return "rw" if literal_rw else None
     else:
         return None
     for k in node.keywords:
@@ -322,6 +339,20 @@ def test_every_write_attach_owns_its_file():
     )
     gone = set(WRITE_ALLOWED) - found
     assert not gone, f"WRITE_ALLOWED names sites that no longer exist: {sorted(gone)}"
+
+
+def test_a_write_through_the_retry_ladder_is_a_write_attach():
+    """`connect_retry` / `held_attach` asked for `read_only=False` take the
+    writer's lock; the walker must enumerate them with the bare attaches."""
+
+    def mode(src: str):
+        return _attach_mode(ast.parse(src).body[0].value)
+
+    assert mode("held_attach(db, read_only=False, retries=20)") == "rw"
+    assert mode("connect_retry(db, read_only=False)") == "rw"
+    assert mode("held_attach(db)") is None
+    assert mode("connect_retry(db, read_only=True)") is None
+    assert "collector/streamsplit.py::_burst" in write_attach_sites()
 
 
 def test_the_sim_side_readers_do_not_take_the_writer_lock():

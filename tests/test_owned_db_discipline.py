@@ -84,6 +84,13 @@ ALLOWED: dict[str, tuple[str, str]] = {
         "the stream daemon; a second copy interleaves undeduped book_events"
         " into an archive neither venue will serve again",
     ),
+    "collector/streamsplit.py": (
+        "OWNER",
+        "by-hand DDL on the stream archive (split / roll / unsplit its three big"
+        " tables). It is a second writer of the daemon's file, so every write"
+        " action takes the same owner lock and leaves 75 while the daemon runs"
+        " -- it works on a stopped daemon's file or on a copy",
+    ),
     "simulator/shadow.py": (
         "OWNER",
         "defines the ledger AND runs it; a second runner anchors its own"
@@ -298,8 +305,20 @@ def test_the_derived_scan_still_sees_both_writer_classes():
     assert "ShadowLedger" in found.get("simulator/shadow.py", set())
 
 
+def direct_owner_entrypoints() -> set[str]:
+    """Modules that open an owned database read-write THEMSELVES and can be
+    run: no writer class in between, so `owning_entrypoints` (which follows
+    constructors) cannot see them. `collector.streamsplit` is the first."""
+    out = set()
+    for rel in owned_db_writers():
+        tree = ast.parse((ROOT / rel).read_text())
+        if any(isinstance(n, ast.FunctionDef) and n.name == "main" for n in tree.body):
+            out.add(rel)
+    return out
+
+
 def test_every_entrypoint_that_opens_an_owned_db_is_an_enumerated_owner():
-    entry = owning_entrypoints(writer_classes())
+    entry = owning_entrypoints(writer_classes()) | direct_owner_entrypoints()
     declared = {k for k, (d, _) in ALLOWED.items() if d == "OWNER"}
     assert entry == declared, (
         f"main() constructs a writer of an owned database: {sorted(entry)};"
