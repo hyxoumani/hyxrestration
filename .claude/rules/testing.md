@@ -13,3 +13,6 @@ paths:
 - Flaky tests: run 3x, pass 2/3 = flaky (flag it, don't fail the suite), 0/3 = real failure
 - Test failures block session completion via the test-gate hook
 - Regression tests must fail without the fix and pass with it
+- Change a module constant in a test with `monkeypatch.setattr`/`setitem`, never
+  assign-and-restore a literal: `test_qa_batch_runs.py` restored the sweep budget to
+  the 10.5 of its own day and ran 111 days of later tests against it (mistakes #271)

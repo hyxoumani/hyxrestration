@@ -5678,6 +5678,53 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+271. **2026-12-03 20:35Z -- QA was one morning from filing a two-day
+    outage's second day as a budget gone stale, and the test file that
+    guards that check had judged the Kalshi sweep against the wrong budget
+    since 08-14** (class: #256's own, one run further on -- a catch-up
+    arm that assumes ONE run burns a backlog off; and a test fixture that
+    restores a literal). `qa_batch_run_budget` excuses an over-budget run
+    whose prior run aborted (#118) or that started a missed slot late
+    (#256), on the stated premise that "the backlog was already burned off
+    by the run being reported". The sweep's per-series budgets make that
+    false: a series too far behind is cut (`TRUNCATED ... resumes next
+    run`). After the 11-30 and 12-01 aborts the 12-02 run walked 94,593
+    markets in 15.82 h and left 7 series truncated; the 12-03 run, on its
+    own slot behind a run that exited 0, truncated five of the same series
+    again and ran ~14.9 h. `sweep_log` read at 20:18Z: every one of those
+    frontiers is closing -- KXETHD 38.8 -> 32.2 h behind, KXSOLD and KXSOLE
+    50.3 -> 38.0/38.2, KXPLATINUMH 30.4 -> 27.4, KXNASDAQ100U 42.0 -> 41.4
+    (one daily batch a run with one more waiting; it clears at the weekend)
+    -- so `kalshi sweep frontiers keep up` passes, correctly, and the
+    budget check had no arm for it: replayed for the 12-04 10:00Z run it
+    printed the 12-03 run with no clause, a stale-budget FAIL for seven
+    days. Fix: `_catch_up_carried` -- the run before the breach exited 0,
+    is ITSELF a certified catch-up, left at least one series truncated,
+    and this run walked FEWER markets than it did (`markets`/`truncated`
+    off the two done lines, now on `BatchRun`; None is unread, never 0).
+    The third condition is the bound: a budget the listings outgrew walks
+    as much or more the next day, so behind an abort it is excused for one
+    day and stale from the next. 10 of 10 mutants killed; replayed on the
+    real journal the 12-03 stand-in prints `catch-up carried over: the run
+    ending 12-02 21:58Z was itself a catch-up and left 7 series truncated;
+    this one walked 84,893 markets against its 94,593`, FAIL once, WATCH
+    after. **And the test that printed the budget found this:**
+    `test_the_2026_08_03_sweep_breaches_the_budget_it_was_written_against`
+    set the constant to 8.0 and put it back in a `finally` as the literal
+    10.5 -- the budget of the day the test was written. The constant moved
+    to 12.5 on 08-14 (b287785), so for 111 days every test after it in the
+    process ran with the Kalshi sweep's budget at 10.5, and
+    `test_a_budget_breach_keeps_failing_even_once_reported` used a 12.0 h
+    run as its breach: green only under the leak, a PASS against the real
+    constant. Both fixed (`monkeypatch.setitem`; the wall is the constant
+    plus 1.5 h) and a test compares the live dict with the module's own
+    source after them. Rule: **an excuse written for one run of a
+    recovery has to say what ends the recovery -- and when a budget cuts
+    the work, it is not this run. A test that changes a module constant
+    restores the OBJECT it found (`monkeypatch`), never a value it
+    remembers: a remembered value is right until the constant is
+    re-measured, which is the day the test starts lying about it.**
+
 270. **2026-12-03 10:08:46Z -- the stream's flush held its archive 22.6 s
     inside QA's run, and its hold has roughly doubled there on every day
     read** (class: #139's mirror again -- a mechanism priced for what it

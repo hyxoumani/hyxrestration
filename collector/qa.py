@@ -5200,6 +5200,11 @@ class BatchRun:
     #: unreadable. Carried as text so the dataclass stays hashable/frozen and
     #: an archived journal line renders the same way forever.
     segments: str = ""
+    #: The done line's `markets` and `truncated` counts: how much the run
+    #: walked and how many series it left at their budget. None when the unit
+    #: prints neither or the line was unreadable -- never 0, which is a claim.
+    markets: int | None = None
+    truncated: int | None = None
 
     @property
     def start(self) -> datetime:
@@ -5263,6 +5268,12 @@ def _segments_clause(done: dict) -> str:
         if isinstance(q, int | float) and isinstance(worst, int | float):
             parts.append(f"writer-lock queue {q:.1f} min (worst {worst:.1f} s)")
     return f" [{'; '.join(parts)}]" if parts else ""
+
+
+def _done_count(done: dict | None, key: str) -> int | None:
+    """An integer field of a done line; None when absent or not a count."""
+    v = (done or {}).get(key)
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
 def _parse_done(text: str) -> dict | None:
@@ -5389,6 +5400,7 @@ def read_batch_runs(
         # every `Consumed`, so a done line can only ever describe the run
         # whose cgroup accounting follows it -- never ride on to the next.
         segments = ""
+        counts: tuple[int | None, int | None] = (None, None)
         # The open run's start and the newest record seen since: a boot
         # marker reached with a start still open is a run the HOST cut
         # (`_reset_cut`).
@@ -5405,7 +5417,7 @@ def read_batch_runs(
                 runs += _cgroupless_abort(timer, failed_at)
                 if boot and failed_at is None:
                     runs += _reset_cut(timer, started_at, last_at)
-                failed_at, segments = None, ""
+                failed_at, segments, counts = None, "", (None, None)
                 started_at = last_at = None if boot else _record_ts(line)
                 continue
             last_at = _record_ts(line) or last_at
@@ -5415,6 +5427,7 @@ def read_batch_runs(
             if d:
                 done = _parse_done(d.group(1))
                 segments = _segments_clause(done) if done else ""
+                counts = (_done_count(done, "markets"), _done_count(done, "truncated"))
                 continue
             m = _CONSUMED_RE.match(line)
             if not m or m.group(2) != service:
@@ -5422,6 +5435,7 @@ def read_batch_runs(
             ok, failed_at = failed_at is None, None
             started_at = None
             run_segments, segments = segments, ""
+            (run_markets, run_truncated), counts = counts, (None, None)
             try:
                 end = datetime.fromisoformat(m.group(1)).astimezone(UTC)
             except ValueError:
@@ -5429,7 +5443,17 @@ def read_batch_runs(
             secs = parse_systemd_duration(m.group(3))
             if secs is None:
                 continue
-            runs.append(BatchRun(timer, end, secs / 3600.0, ok=ok, segments=run_segments))
+            runs.append(
+                BatchRun(
+                    timer,
+                    end,
+                    secs / 3600.0,
+                    ok=ok,
+                    segments=run_segments,
+                    markets=run_markets,
+                    truncated=run_truncated,
+                )
+            )
         runs += _cgroupless_abort(timer, failed_at)
         out[timer] = runs
     return out
@@ -5488,9 +5512,50 @@ def _catch_up_missed_slot(run: BatchRun, siblings: list[BatchRun]) -> BatchRun |
     return last if gap_h >= BATCH_CATCH_UP_MIN_GAP_H else None
 
 
+def _catch_up_carried(run: BatchRun, siblings: list[BatchRun]) -> BatchRun | None:
+    """The catch-up run before a breach, when that run did not finish the backlog.
+
+    The two arms above assume one run burns a backlog off. The sweep's
+    per-series budgets say otherwise: a series past its budget is cut
+    (`TRUNCATED ... resumes next run`) and the rest of its backlog is the NEXT
+    run's work. Measured 2026-12-03: after the 11-30 and 12-01 aborts the
+    12-02 run walked 94,593 markets in 15.82 h and left 7 series truncated;
+    the 12-03 run, on its own slot after a run that exited 0, walked the
+    carried half -- five of the same series truncated again at 27-41 h of
+    frontier lag, each lag shorter than the day before -- and ran ~15 h. Neither
+    arm had anything to point at, so the next QA would have filed a two-day
+    outage's second day as a constant gone stale and failed on it for a week.
+
+    Certified only when all three hold, each read from the two done lines:
+      * the run before this one exited 0 and is ITSELF certified as carrying
+        a backlog (an abort, a missed slot, or this arm again);
+      * it left at least one series truncated -- the backlog was not finished;
+      * this run walked FEWER markets than it did -- the backlog is shrinking.
+    The third is the bound. A budget the listings have outgrown walks the same
+    or more every day, so behind an abort it is excused for the one day its
+    walk falls from the catch-up's peak and is a stale budget from the next.
+    Whether each truncated frontier is closing is not this check's to say:
+    `kalshi sweep frontiers keep up with their series` reads the lag.
+    """
+    prior = [r for r in siblings if r.end <= run.start]
+    if not prior:
+        return None
+    last = max(prior, key=lambda r: r.end)
+    if not last.ok or not last.truncated or last.markets is None or run.markets is None:
+        return None
+    if run.markets >= last.markets:
+        return None
+    return last if _catch_up_witness(last, siblings) is not None else None
+
+
 def _catch_up_witness(run: BatchRun, siblings: list[BatchRun]) -> BatchRun | None:
-    """The run that certifies a breach as a backlog: an abort, else a missed slot."""
-    return _catch_up_abort(run, siblings) or _catch_up_missed_slot(run, siblings)
+    """The run that certifies a breach as a backlog: an abort, else a missed
+    slot, else a catch-up that left the backlog unfinished."""
+    return (
+        _catch_up_abort(run, siblings)
+        or _catch_up_missed_slot(run, siblings)
+        or _catch_up_carried(run, siblings)
+    )
 
 
 def _catch_up_clause(run: BatchRun, siblings: list[BatchRun]) -> str:
@@ -5499,13 +5564,20 @@ def _catch_up_clause(run: BatchRun, siblings: list[BatchRun]) -> str:
     if last is not None:
         return f" — catch-up after the {last.end:%m-%d %H:%M}Z abort, not a stale budget"
     last = _catch_up_missed_slot(run, siblings)
+    if last is not None:
+        gap_h = (run.start - last.start).total_seconds() / 3600.0
+        return (
+            f" — catch-up after a missed slot: started {gap_h:.1f}h after the prior run's start"
+            f" ({last.start:%m-%d %H:%M}Z) against a {BATCH_RUN_CADENCE_H:g}h cadence,"
+            " not a stale budget"
+        )
+    last = _catch_up_carried(run, siblings)
     if last is None:
         return ""
-    gap_h = (run.start - last.start).total_seconds() / 3600.0
     return (
-        f" — catch-up after a missed slot: started {gap_h:.1f}h after the prior run's start"
-        f" ({last.start:%m-%d %H:%M}Z) against a {BATCH_RUN_CADENCE_H:g}h cadence,"
-        " not a stale budget"
+        f" — catch-up carried over: the run ending {last.end:%m-%d %H:%M}Z was itself a"
+        f" catch-up and left {last.truncated} series truncated; this one walked"
+        f" {run.markets:,} markets against its {last.markets:,}, not a stale budget"
     )
 
 
@@ -5529,7 +5601,10 @@ def qa_batch_run_budget(
                          must keep failing until someone does one of them.
       catch-up breach -> a breach whose prior run ABORTED, or that started
                          a missed slot late (`_catch_up_missed_slot`: the
-                         host was off at the timer). FAIL on a NEW run,
+                         host was off at the timer), or whose prior run was
+                         such a catch-up and left series truncated while
+                         this one walked fewer markets (`_catch_up_carried`:
+                         the backlog's second day). FAIL on a NEW run,
                          WATCH on one already reported: `_catch_up_abort` has
                          already certified the constant is NOT stale, so
                          neither of those repairs applies and a permanent FAIL

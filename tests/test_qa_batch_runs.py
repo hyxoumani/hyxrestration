@@ -157,15 +157,34 @@ def test_a_poly_sweep_inside_the_fade_window_spent_no_kalshi_quota():
     assert not failed
 
 
-def test_the_2026_08_03_sweep_breaches_the_budget_it_was_written_against():
-    """The regression proper: 10.11h measured against the 8.0h then on record."""
+def test_the_2026_08_03_sweep_breaches_the_budget_it_was_written_against(monkeypatch):
+    """The regression proper: 10.11h measured against the 8.0h then on record.
+
+    `setitem`, so the constant comes back as it was: this used to restore a
+    literal 10.5 -- the budget of the day it was written -- and left every test
+    after it in the process judging the Kalshi sweep against 10.5 h once the
+    constant moved to 12.5 (found 2026-12-03 by a test that prints the budget).
+    """
     runs = {"hyxlab-sweep.timer": [_sweep(datetime(2026, 8, 3, 21, 16, 38, tzinfo=UTC), 10.11)]}
-    qa.BATCH_RUN_BUDGET_H["hyxlab-sweep.timer"] = 8.0
-    try:
-        failed, _ = _run(runs)
-    finally:
-        qa.BATCH_RUN_BUDGET_H["hyxlab-sweep.timer"] = 10.5
+    monkeypatch.setitem(qa.BATCH_RUN_BUDGET_H, "hyxlab-sweep.timer", 8.0)
+    failed, _ = _run(runs)
     assert failed == {"batch units within measured run budget"}
+
+
+def test_no_test_in_this_file_leaves_the_budget_constants_changed():
+    """Runs after the test above in file order; the values are the module's own
+    source, read apart from the live dict a leaking test would have rewritten."""
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(qa))
+    (node,) = [
+        n.value
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "BATCH_RUN_BUDGET_H" for t in n.targets)
+    ]
+    assert ast.literal_eval(node) == qa.BATCH_RUN_BUDGET_H
 
 
 def test_no_completed_run_reads_unverified_never_pass(capsys):
@@ -229,8 +248,13 @@ def test_an_overlapping_run_fails_once_then_decays_to_a_watch(capsys):
 
 
 def test_a_budget_breach_keeps_failing_even_once_reported():
-    """Unlike an overlap, this one is repairable — so it must not decay."""
-    runs = {"hyxlab-sweep.timer": [_sweep(datetime(2026, 8, 4, 16, 17, tzinfo=UTC), 12.0)]}
+    """Unlike an overlap, this one is repairable — so it must not decay.
+
+    The wall is the constant plus 1.5 h, not a literal: at 12.0 h this passed
+    from 2026-08-14 on only because the test above it had left the budget at 10.5.
+    """
+    wall_h = qa.BATCH_RUN_BUDGET_H["hyxlab-sweep.timer"] + 1.5
+    runs = {"hyxlab-sweep.timer": [_sweep(datetime(2026, 8, 4, 16, 17, tzinfo=UTC), wall_h)]}
     assert _run(runs)[0] == {"batch units within measured run budget"}
     assert _run(runs)[0] == {"batch units within measured run budget"}
 
@@ -892,3 +916,155 @@ def test_a_boot_marker_after_a_run_that_closed_cuts_nothing(monkeypatch):
     monkeypatch.setattr(qa, "_journal", _sweep_journal(text))
     sweep = qa.read_batch_runs(now=datetime(2026, 8, 20, tzinfo=UTC))["hyxlab-sweep.timer"]
     assert [r.ok for r in sweep] == [True]
+
+
+# --- a backlog one catch-up run did not finish (2026-12-03) -----------------
+#
+# The sweep's per-series budgets cut a series that is too far behind and leave
+# the rest for the next run, so a two-day outage is more than one long run.
+# Walls and counts are the journal's: the 12-01 abort, the 12-02 catch-up
+# (94,593 markets, 7 series truncated), and the run after it on its own slot.
+
+
+def _counted(end, wall_h, markets, truncated, ok=True):
+    return BatchRun("hyxlab-sweep.timer", end, wall_h, ok=ok, markets=markets, truncated=truncated)
+
+
+ABORT_12_01 = BatchRun(
+    "hyxlab-sweep.timer", datetime(2026, 12, 1, 15, 31, tzinfo=UTC), 9.35, ok=False
+)
+CATCH_UP_12_02 = _counted(datetime(2026, 12, 2, 21, 58, tzinfo=UTC), 15.82, 94593, 7)
+QA_12_04 = datetime(2026, 12, 4, 10, 0, tzinfo=UTC)
+
+
+def _second_day(markets=84011, truncated=5, wall_h=14.9):
+    return _counted(datetime(2026, 12, 3, 21, 4, tzinfo=UTC), wall_h, markets, truncated)
+
+
+def test_the_second_day_of_a_backlog_is_a_catch_up_carried_over(capsys):
+    runs = {"hyxlab-sweep.timer": [ABORT_12_01, CATCH_UP_12_02, _second_day()]}
+    assert _run(runs, now=QA_12_04)[0] == {"batch units within measured run budget"}
+    out = capsys.readouterr().out
+    assert (
+        "hyxlab-sweep.timer ran 14.90h (budget 12.5h), 12-03 06:10Z -> 12-03 21:04Z — catch-up "
+        "carried over: the run ending 12-02 21:58Z was itself a catch-up and left 7 series "
+        "truncated; this one walked 84,011 markets against its 94,593, not a stale budget"
+    ) in out
+    assert "catch-up after the 12-01 15:31Z abort" in out  # the first day keeps its own witness
+
+    assert not _run(runs, now=QA_12_04)[0]  # reported once, then a WATCH
+    out = capsys.readouterr().out
+    assert "WATCH" in out and "14.90h" in out and "catch-up carried over" in out
+
+
+def test_a_walk_that_did_not_shrink_behind_a_catch_up_is_a_stale_budget(capsys):
+    """The bound: a budget the listings outgrew walks as much the next day."""
+    for markets in (94593, 101000):
+        runs = {"hyxlab-sweep.timer": [ABORT_12_01, CATCH_UP_12_02, _second_day(markets)]}
+        _run(runs, now=QA_12_04)
+        capsys.readouterr()
+        assert _run(runs, now=QA_12_04)[0] == {"batch units within measured run budget"}
+        assert "carried over" not in capsys.readouterr().out
+
+
+def test_a_catch_up_that_truncated_nothing_carried_nothing(capsys):
+    done = _counted(CATCH_UP_12_02.end, 15.82, 94593, 0)
+    runs = {"hyxlab-sweep.timer": [ABORT_12_01, done, _second_day()]}
+    _run(runs, now=QA_12_04)
+    assert _run(runs, now=QA_12_04)[0] == {"batch units within measured run budget"}
+    assert "carried over" not in capsys.readouterr().out
+
+
+def test_truncation_on_an_ordinary_day_certifies_nothing(capsys):
+    """A series at its budget every day (KXSOLE through 11-26) is not a backlog
+    witness: the run before the breach has to be a catch-up itself."""
+    ordinary = _counted(datetime(2026, 12, 2, 17, 30, tzinfo=UTC), 11.3, 94593, 7)
+    runs = {"hyxlab-sweep.timer": [ordinary, _second_day()]}
+    assert qa._catch_up_carried(runs["hyxlab-sweep.timer"][1], runs["hyxlab-sweep.timer"]) is None
+    _run(runs, now=QA_12_04)
+    assert _run(runs, now=QA_12_04)[0] == {"batch units within measured run budget"}
+    assert "catch-up" not in capsys.readouterr().out
+
+
+def test_a_backlog_is_carried_run_to_run_only_while_the_walk_keeps_falling():
+    third = _counted(datetime(2026, 12, 4, 19, 40, tzinfo=UTC), 13.5, 76500, 3)
+    chain = [ABORT_12_01, CATCH_UP_12_02, _second_day(), third]
+    assert qa._catch_up_carried(third, chain) is chain[2]
+    assert qa._catch_up_witness(third, chain) is chain[2]
+    plateau = _counted(third.end, 13.5, 84011, 3)
+    assert qa._catch_up_witness(plateau, [*chain[:3], plateau]) is None
+    # the chain needs its root in the read: without the abort nothing is certified
+    assert qa._catch_up_witness(third, chain[1:]) is None
+
+
+def test_a_run_whose_done_line_counted_nothing_is_not_certified():
+    """`None` is an unread count, never a zero walked or a zero truncated."""
+    second = _second_day()
+    for prior in (
+        BatchRun("hyxlab-sweep.timer", CATCH_UP_12_02.end, 15.82),
+        _counted(CATCH_UP_12_02.end, 15.82, None, 7),
+        _counted(CATCH_UP_12_02.end, 15.82, 94593, None),
+    ):
+        assert qa._catch_up_carried(second, [ABORT_12_01, prior, second]) is None
+    unread = _second_day(markets=None)
+    assert qa._catch_up_carried(unread, [ABORT_12_01, CATCH_UP_12_02, unread]) is None
+
+
+def test_the_run_straight_after_an_abort_keeps_the_aborts_clause():
+    """Order of the arms: the abort is the nearer witness when both could speak."""
+    rerun = _counted(datetime(2026, 12, 2, 21, 58, tzinfo=UTC), 15.82, 94593, 7)
+    assert qa._catch_up_carried(rerun, [ABORT_12_01, rerun]) is None
+    # an abort that printed a done line with counts is still not a run that
+    # "left series truncated": what it left is everything
+    # (itself behind an abort, so it would pass as a certified carrier if its
+    # exit were not read)
+    earlier = BatchRun(
+        "hyxlab-sweep.timer", datetime(2026, 11, 30, 6, 18, tzinfo=UTC), 0.15, ok=False
+    )
+    counted_abort = _counted(ABORT_12_01.end, 9.35, 99999, 3, ok=False)
+    assert qa._catch_up_witness(counted_abort, [earlier, counted_abort]) is earlier
+    assert qa._catch_up_carried(rerun, [earlier, counted_abort, rerun]) is None
+    assert "after the 12-01 15:31Z abort" in qa._catch_up_clause(rerun, [ABORT_12_01, rerun])
+
+
+def test_the_carried_clause_moves_with_each_number_it_prints():
+    second = _second_day()
+    base = qa._catch_up_clause(second, [ABORT_12_01, CATCH_UP_12_02, second])
+    variants = [
+        (_second_day(markets=84012), CATCH_UP_12_02),
+        (second, _counted(CATCH_UP_12_02.end, 15.82, 94594, 7)),
+        (second, _counted(CATCH_UP_12_02.end, 15.82, 94593, 6)),
+        (second, _counted(CATCH_UP_12_02.end - timedelta(minutes=1), 15.82, 94593, 7)),
+    ]
+    for run, prior in variants:
+        assert qa._catch_up_clause(run, [ABORT_12_01, prior, run]) not in ("", base)
+
+
+def test_the_done_lines_counts_are_read_onto_the_run(monkeypatch):
+    monkeypatch.setattr(qa, "_journal", _sweep_journal(KALSHI_10_20_LINES))
+    (run,) = qa.read_batch_runs(now=datetime(2026, 10, 21, 10, 0, tzinfo=UTC))["hyxlab-sweep.timer"]
+    assert (run.markets, run.truncated) == (68689, 2)
+    # a second run with no done line of its own inherits neither count
+    second = (
+        "2026-10-21T19:00:00+00:00 hyz systemd[758]: hyxlab-sweep.service: Consumed 1h "
+        "CPU time over 12h 0min 0.000s wall clock time, 6G memory peak.\n"
+    )
+    monkeypatch.setattr(qa, "_journal", _sweep_journal(KALSHI_10_20_LINES + second))
+    runs = qa.read_batch_runs(now=datetime(2026, 10, 22, 10, 0, tzinfo=UTC))["hyxlab-sweep.timer"]
+    assert [(r.markets, r.truncated) for r in runs] == [(68689, 2), (None, None)]
+
+
+@pytest.mark.parametrize(
+    "done,want",
+    [
+        ({"truncated": 7}, 7),
+        ({"truncated": 0}, 0),
+        ({"truncated": True}, None),  # a flag is not a count
+        ({"truncated": "7"}, None),
+        ({"truncated": 7.0}, None),
+        ({}, None),
+        (None, None),
+    ],
+)
+def test_a_done_field_is_a_count_only_when_it_is_an_integer(done, want):
+    assert qa._done_count(done, "truncated") == want
