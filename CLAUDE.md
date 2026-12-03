@@ -32,7 +32,9 @@ the harness re-invokes only on a signal — before ending an autonomous
 turn, arm the next one (running background task, or ScheduleWakeup
 ~1200–1800s with a resume-the-ladder prompt) — unless `AUTOLOOP_DEADLINE`
 (scripts/autoloop.sh) is under 30 min away, when the 6h timer is the
-armed next turn and ending clean beats being SIGTERMed mid-pass.
+armed next turn and ending clean beats being SIGTERMed mid-pass. The same
+holds for the run's turn cap (`AUTOLOOP_MAX_TURNS`): under 15 turns left,
+commit and end -- the cap cuts between a tool call and its result.
 
 ## Commands
 
@@ -70,6 +72,10 @@ SYSTEMD_UNIT_PATH=$PWD/scripts/systemd:/etc/systemd/user:/usr/lib/systemd/user \
 # Each of this repo's 429s with the seconds to the nearest sibling 429: the same
 # second is one host bucket closing, not one tenant pushing the other over.
 .venv/bin/python -m collector.health --kalshi429-pairs 4
+
+# Turns this headless run has spent against the launcher's --max-turns
+# (counted from its own transcript; mistakes #269). Read with `date +%s`.
+.venv/bin/python scripts/autoloop_turns.py
 
 # Archive health / one collection cycle / backtest replay
 .venv/bin/python -m collector.sweep --doctor

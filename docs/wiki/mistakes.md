@@ -5678,6 +5678,101 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+270. **2026-12-03 10:08:46Z -- the stream's flush held its archive 22.6 s
+    inside QA's run, and its hold has roughly doubled there on every day
+    read** (class: #139's mirror again -- a mechanism priced for what it
+    saves its user and never for what it costs the neighbours; and #169's
+    -- a published series nobody binned by the suspect's clock). Since
+    #141 QA reads a reflink SNAPSHOT of the stream archive and holds the
+    live file under 3 s, and "QA costs the stream nothing" became the
+    premise. The stats line's `flush_hold` says otherwise, over the eight
+    QA runs 11-24..12-03 (11-28 and 11-30 have no journal): held seconds
+    per 300 s period **x1.32-2.28 inside QA's eleven minutes on eight days
+    of eight** (37-80 s against 28-35 in the forty minutes before),
+    flushes per period 17.9 -> 14.0-17.3, worst single flush 4.6-25.8 s,
+    15 s or more on three of the eight. The other long holds since 12-02
+    12Z have the same shape: 03:34Z 12.9 s (the backup reading every block
+    of its copy), 08:50Z/08:55Z 8.7/13.7 s (the previous pass's head-split
+    rehearsals on reflink copies, written up as "no daemon touched"),
+    10:34Z 16.0 s (the poly sweep's 94 s write burst -- on a different
+    FILE). Nothing is lost: the rows wait in the daemon's buffer and the
+    shadow's poll waits one flush. **What was separated, with a probe**
+    (1 MiB overwritten in place + `fsync` every 0.25 s on the same
+    filesystem; baseline p50 8-9 ms, worst 0.145 s over 130 s;
+    `~/scratch/tmp/rfl/`, 14:20-14:34Z, copies of `hyxstream.Thu.duckdb`,
+    484.7 GiB in 1,068,127 extents, all deleted): a reflink CLONE is
+    2.5-2.7 s of wall and then 0.5-2.4 s of fsyncs each stalled half a
+    second or more (five of five: 2.0, 1.9, 2.4, 0.5, 0.8); a plain
+    `unlink` of the copy 7.0 s of them once (2.8 + 3.5 + 0.6) and none the
+    second time; deleting it in STEPS is worse, not gentler -- 17.7 s
+    stalled at 8 GiB a step with a 0.25 s pause (one `truncate` alone
+    blocked 9.2 s), 6.1 s at 1 GiB, 7.3 s at 32 GiB. The live stream over
+    those fourteen minutes of five clones and five deletes: worst flush
+    3.0, 6.4, 3.0 s in the three periods. So the copy and its deletion are
+    a few seconds on one flush, and QA's twenty are its RUN -- two hours
+    of CPU in eleven minutes over a scan its 12G cap keeps re-reading from
+    the device -- not separated further. **Levers.** IO priority is not
+    available to a user unit on this box: the user manager is delegated
+    `cpu memory pids` (no `io`), and the NVMe scheduler is `[none]`, so
+    neither `IOWeight` nor an idle IO class does anything -- delegating
+    `io` is root's. Stepwise deletion: refuted above. NOT measured: QA at
+    fewer DuckDB threads (it would also lengthen the snapshot's life,
+    which pins what the live file rewrites meanwhile -- ~0.45 GB a minute
+    -- on a disk with 61 GB free). Instrumented instead: the digest's
+    STREAMHOLD row now says which long flushes overlap a completed batch
+    run of ours no longer than an hour, from systemd's own `Consumed ...
+    wall clock time` lines (first reading `2 of them overlap ...
+    (hyxlab-qa.service 12-03 10:00Z-10:11Z x2 ...); 1 overlap(s) none --
+    chase those`); 3 tests, 13 mutants killed, two only after boundary
+    cases were added. **Rule: "it reads a copy" answers who holds the
+    LOCK, never who shares the DEVICE -- when a batch reader is moved off
+    a daemon's file, bin the daemon's own per-period series by the
+    reader's clock time across a week of runs before writing that the
+    reader costs it nothing. And a reflink copy is free in bytes, not in
+    time: a rehearsal that makes six of them has stalled six flushes.**
+
+269. **2026-12-03 03:53:55Z and 09:26:28Z -- two autoloop runs in a row
+    were ended between a tool call and its result, and the digest filed
+    both as a crash of the launcher** (class: #122's own, one level in --
+    a supervisor's bound the supervised process cannot read; and #157's --
+    a `claude -p` exit 1 with a sentence nobody kept). `scripts/autoloop.sh`
+    has run `claude -p --max-turns 120` since the day it was written
+    (74a786d, 07-12). #122 gave the pass its WALL deadline
+    (`AUTOLOOP_DEADLINE`) and the prompt a rule for stopping inside it;
+    the turn cap stayed a number private to the launcher, and under the
+    never-stop mode a run that does a second and third pass reaches it
+    first. Measured from the session transcripts: both runs carry exactly
+    120 distinct assistant message ids, the last with `stop_reason:
+    tool_use` and its result written 40 ms before the exit; 99 and 71
+    minutes into a 170-minute budget (deadlines 05:05Z and 11:05Z). The
+    08:15Z run was planning a scratch smoke run of code it had already
+    promoted; its last commit was 32 s old, so nothing uncommitted was
+    lost -- by luck, the same luck #122 names. `claude -p` prints `Error:
+    Reached max turns (N)` and exits 1 (reproduced with N=1 from a scratch
+    directory); the digest's RECENT line read `exit-code/1` and quoted the
+    launcher's opening `budget ... deadline` line, and the 08:15Z run's
+    own cold start read the 03:53Z one as `CLEARED` and moved on. The
+    kept output (`data/autoloop.last.out`) is truncated at the next
+    start, so by the time a pass could read it it was this pass's.
+    Fixed (923663c): the cap is exported (`AUTOLOOP_MAX_TURNS`);
+    `scripts/autoloop_turns.py` counts what the run has spent from its
+    own transcript (the same count that reads 120 on both cut runs; a
+    message with five parallel tool calls is one turn, a sub-agent's
+    messages are not the run's); the prompt names the second budget and
+    a 15-turn floor; and the launcher names a run that reaches the cap as
+    cut mid-work, keeping its exit 1 -- that one is a failure. The cap
+    itself is NOT raised: it bounds what a run spends on an account whose
+    weekly limit was reached on 11-27, and that is the user's number. 16
+    tests, 9 mutants killed (export dropped, sentinel changed, cap not
+    passed, cut exits 0, sidechain counted, entries counted for ids, the
+    floor moved, an unset cap read as none, the oldest transcript read).
+    **Rule: every bound a supervisor enforces on a pass is either one the
+    pass can READ and stop inside, or a backstop set beyond one it can --
+    and "CLEARED" on a unit whose two newest runs both exited non-zero
+    is a pattern to open, not a state to accept: read how each run's
+    transcript ENDS (`stop_reason: tool_use` is a cut) before the next
+    start overwrites the evidence.**
+
 268. **2026-12-03 09:10Z -- a new test module passed the full suite, was
     committed on that green, and failed the next run** (class: #98's
     mirror in the test tree -- a guard whose SUBJECT SET is read from what

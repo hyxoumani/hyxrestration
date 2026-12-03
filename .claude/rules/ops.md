@@ -490,6 +490,19 @@
   checks `date +%s` against it before arming a wakeup; under 30 min left,
   commit what is in flight and end clean -- the 6h timer is the armed next
   turn.
+- The autoloop has a SECOND budget, usually the tighter one: `claude -p
+  --max-turns` (`AUTOLOOP_MAX_TURNS`, 120). At that assistant turn the
+  process ends between a tool call and its result (`Error: Reached max
+  turns (N)`, exit 1): both 2026-12-03 runs were cut there, 99 and 71 min
+  into a 170-min budget, filed `exit-code/1` (mistakes #269). Read
+  `.venv/bin/python scripts/autoloop_turns.py` beside `date +%s` -- it
+  counts the run's own transcript; one message is one turn however many
+  tool calls it carries, so batch them; under 15 left, commit and end.
+  Two non-zero exits in a row on the autoloop unit are opened by reading
+  how each transcript ENDS (`~/.claude/projects/-home-devs-workspace-
+  hyxrestration/*.jsonl`; a last `stop_reason` of `tool_use` is a cut),
+  never accepted as `CLEARED`. Raising the cap is the USER's: it bounds
+  what a run spends.
 - `claude -p` exits 1 for every refusal it cannot act on -- usage limit
   (2026-10-24) and an expired OAuth session (`Failed to authenticate: OAuth
   session expired and could not be refreshed`, 3 runs 11-04 14:15Z..11-05
@@ -1059,6 +1072,18 @@
   process]` tail against `stage 0.9, dedup 0.8` (252,991 Kalshi trades) and
   `stage 1.1, dedup 7.2` (300,000 poly); when a production-only cost
   survives every variation of the input, diff the two venvs' `pip list`.
+- "Reads a copy" moves a batch reader off the stream's LOCK, not off its
+  DISK: the stream's held seconds per period are x1.3-2.3 inside QA's
+  eleven minutes on eight days of eight (worst flush 4.6-25.8 s), and the
+  03:30Z backup's block scan does it to one period a night (mistakes
+  #270). Nothing is lost; no lever is available to a user unit here (`io`
+  is not delegated to the user manager, the NVMe scheduler is `none`).
+  Read the STREAMHOLD row's `N of them overlap a batch run of ours (...)`
+  and chase only `overlap(s) none`. A rehearsal on reflink copies of the
+  stream archive is not "no daemon touched" either: each clone is
+  0.5-2.4 s and each delete 0-7 s of filesystem-wide fsync stall (up to
+  6.4 s on one stream flush) -- reuse ONE copy per rehearsal, and never
+  delete one in steps (6-18 s, measured).
 - The stream daemon's own hold on `hyxstream.duckdb` is on its stats line
   since 2026-11-18: `flush_hold=<flushes>/<total s>/<max s>` per 300 s
   period, `long flush: held Ns for N rows` for any flush holding a whole
