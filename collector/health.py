@@ -117,6 +117,7 @@ from collector.qa import (
     _load_state,
     _prior_run,
     kalshi_closure_windows,
+    parse_systemd_duration,
 )
 from collector.qa import QA_RUN_CHECK as QA_UNREAD_CHECK
 from collector.qa import STATE as QA_STATE
@@ -1014,6 +1015,10 @@ class StreamHold:
     #: its period's MIDDLE fell in (a line's stamp is the period's end). The
     #: HOSTIO row prices the hold in the disk's pressured hours against it.
     by_hour: dict[int, tuple[int, float]] = field(default_factory=dict)
+    #: Every `long flush:` line as (the clock time it printed -- the END of
+    #: the hold -- and the seconds held), so the row can say which of them
+    #: overlap a batch run of ours (`long_flush_overlap_clause`).
+    long_at: tuple[tuple[datetime, float], ...] = ()
 
 
 def parse_stream_hold(lines: list[str] | str) -> StreamHold | None:
@@ -1027,6 +1032,7 @@ def parse_stream_hold(lines: list[str] | str) -> StreamHold | None:
     steps: list[float] | None = None
     steps_flushes, steps_held = 0, 0.0
     by_hour: dict[int, tuple[int, float]] = {}
+    long_at: list[tuple[datetime, float]] = []
     for line in lines:
         ts = _short_iso_ts(line)
         if ts is None:
@@ -1034,6 +1040,7 @@ def parse_stream_hold(lines: list[str] | str) -> StreamHold | None:
         lm = _LONG_FLUSH_RE.search(line)
         if lm:
             long_n += 1
+            long_at.append((ts, float(lm.group(1))))
             if float(lm.group(1)) > long_worst:
                 long_worst, long_worst_at = float(lm.group(1)), ts
             continue
@@ -1072,6 +1079,132 @@ def parse_stream_hold(lines: list[str] | str) -> StreamHold | None:
         steps_flushes,
         steps_held,
         by_hour,
+        tuple(long_at),
+    )
+
+
+# --- which long flushes overlap a batch run of OURS ---------------------------
+# A flush that holds the stream archive for a whole flush period is the row's
+# loudest clause, and until 2026-12-03 every one was traced by hand. Measured
+# that day over eight QA runs (11-24..12-03): the stream's held seconds per
+# 300 s period are x1.3-2.3 inside QA's eleven minutes on eight days of eight
+# (71 s against 33 on 12-03, worst flush 22.6 s; 80 against 35 and 25.8 s on
+# 12-01), QA reading a reflink SNAPSHOT and holding the live file under 3 s.
+# The 03:30Z backup, which reads every block of its copy, does the same to
+# one period a night (12.9 s on 12-03). Nothing is lost -- the rows wait in
+# the daemon's buffer -- and no lever was found (mistakes #270: the user
+# manager is delegated `cpu memory pids`, not `io`; the NVMe scheduler is
+# `none`; deleting the snapshot in steps is worse than deleting it). So the
+# row says which long flushes overlap a short batch run of ours, and a pass
+# chases the ones that overlap none.
+#
+# "Overlap", never "because of": the reading is two intervals. A run that
+# covers most of the day explains nothing by containing a flush, so only runs
+# up to an hour count (both daily sweeps and the autoloop are hours long),
+# and a unit that completes more often than a batch unit does -- the 5-minute
+# writers, a minute apiece -- is left out by its COUNT in the window, not by
+# a list of names that the next timer would not be on.
+
+#: The longest run that counts as an explanation.
+BATCH_RUN_MAX_S = 3600.0
+#: More completed runs than this in the window is a cadence, not a batch unit.
+BATCH_RUN_MAX_N = 6
+_RUN_CONSUMED_RE = re.compile(
+    r"\s(hyxlab-[\w@-]+\.service): Consumed .*? over (.+?) wall clock time"
+)
+
+
+@dataclass(frozen=True)
+class BatchRunWindow:
+    unit: str
+    start: datetime
+    end: datetime
+
+
+def parse_batch_run_windows(
+    lines: list[str] | str, exclude: tuple[str, ...] = (STREAMFLOW_UNIT,)
+) -> list[BatchRunWindow]:
+    """Pure: systemd's `<unit>: Consumed ... over <wall> wall clock time` lines
+    (`-o short-iso`) -> the completed runs that can explain a long flush. The
+    line is written when the run's cgroup is released, so its stamp is the
+    run's end and the wall clock it prints reaches back to the start."""
+    if isinstance(lines, str):
+        lines = lines.splitlines()
+    runs: dict[str, list[BatchRunWindow]] = {}
+    for line in lines:
+        ts = _short_iso_ts(line)
+        m = _RUN_CONSUMED_RE.search(line)
+        if ts is None or m is None or m.group(1) in exclude:
+            continue
+        wall = parse_systemd_duration(m.group(2))
+        if wall is None:
+            continue
+        runs.setdefault(m.group(1), []).append(
+            BatchRunWindow(m.group(1), ts - timedelta(seconds=wall), ts)
+        )
+    return sorted(
+        (
+            r
+            for unit_runs in runs.values()
+            if len(unit_runs) <= BATCH_RUN_MAX_N
+            for r in unit_runs
+            if (r.end - r.start).total_seconds() <= BATCH_RUN_MAX_S
+        ),
+        key=lambda r: r.start,
+    )
+
+
+def read_batch_run_windows(hours: int = STREAMFLOW_WINDOW_H) -> list[BatchRunWindow] | str:
+    text = _journal_hourly(
+        [
+            "--utc",
+            r"--grep=hyxlab-.*\.service: Consumed .* wall clock time",
+            "-o",
+            "short-iso",
+        ],
+        hours,
+    )
+    if text is None:
+        return "unreadable"
+    return parse_batch_run_windows(text)
+
+
+def long_flush_overlap_clause(
+    long_at: tuple[tuple[datetime, float], ...], runs: list[BatchRunWindow] | str | None
+) -> str:
+    """`; N of them overlap a batch run of ours (...); M overlap none`. Empty
+    when there is no long flush or the caller read no runs; an unreadable
+    journal is said, never counted as "overlap none"."""
+    if not long_at or runs is None:
+        return ""
+    if isinstance(runs, str):
+        return "; overlap with our own batch runs UNREAD (journal unreadable)"
+    by_run: dict[BatchRunWindow, int] = {}
+    alone = 0
+    for end, held in long_at:
+        start = end - timedelta(seconds=held)
+        # The SHORTEST overlapping run: the narrowest window is the address.
+        hits = [r for r in runs if start < r.end and end > r.start]
+        if not hits:
+            alone += 1
+            continue
+        best = min(hits, key=lambda r: r.end - r.start)
+        by_run[best] = by_run.get(best, 0) + 1
+    if not by_run:
+        return f"; none of them overlaps a batch run of ours (up to {BATCH_RUN_MAX_S / 60:.0f} min)"
+    # To the NEAREST minute: the start is the end's stamp minus a wall clock
+    # printed to the millisecond, so a run started on its 10:00:00 slot reads
+    # 09:59:59.7 and would print as 09:59Z.
+    half = timedelta(seconds=30)
+    named = ", ".join(
+        f"{r.unit} {r.start + half:%m-%d %H:%MZ}-{r.end + half:%H:%MZ}"
+        + (f" x{n}" if n > 1 else "")
+        for r, n in sorted(by_run.items(), key=lambda kv: kv[0].start)
+    )
+    rest = f"; {alone} overlap(s) none -- chase those" if alone else "; none left to chase"
+    return (
+        f"; {sum(by_run.values())} of them overlap a batch run of ours ({named}: a measured"
+        f" daily cost of that run, no lever found, mistakes #270){rest}"
     )
 
 
@@ -1247,10 +1380,16 @@ def read_stream_hold(
     return parse_stream_hold(text)
 
 
-def stream_hold_line(hold: StreamHold | None | str, hours: int = STREAMFLOW_WINDOW_H) -> str:
+def stream_hold_line(
+    hold: StreamHold | None | str,
+    hours: int = STREAMFLOW_WINDOW_H,
+    runs: list[BatchRunWindow] | str | None = None,
+) -> str:
     """Render the reading. An unmeasured window says so and never prints a
     zero: lines written before the daemon carried the clause hold no reading,
-    and a period in which no flush opened the file has no per-flush figure."""
+    and a period in which no flush opened the file has no per-flush figure.
+    `runs` (`read_batch_run_windows`) adds which long flushes overlap a batch
+    run of ours; None leaves the clause out."""
     if hold == "unreadable":
         return f"{hours}h: journal unreadable"
     if hold is None:
@@ -1282,6 +1421,7 @@ def stream_hold_line(hold: StreamHold | None | str, hours: int = STREAMFLOW_WIND
         longs = (
             f"LONG: {hold.long_n} flush(es) held a whole {STREAMHOLD_LONG_S:.0f} s period or "
             f"more, longest {hold.long_worst_s:.1f} s at {lat}"
+            f"{long_flush_overlap_clause(hold.long_at, runs)}"
         )
     else:
         longs = f"no flush held a whole {STREAMHOLD_LONG_S:.0f} s period"
@@ -6838,8 +6978,14 @@ def main() -> None:
         flush=True,
     )
     stream_hold = read_stream_hold()
+    # One more journal read, and only on a day that has a long flush to place.
+    batch_runs = (
+        read_batch_run_windows()
+        if isinstance(stream_hold, StreamHold) and stream_hold.long_at
+        else None
+    )
     print(
-        f"{'STREAMHOLD':<10} {STREAMFLOW_UNIT:<{width}}  {stream_hold_line(stream_hold)}",
+        f"{'STREAMHOLD':<10} {STREAMFLOW_UNIT:<{width}}  {stream_hold_line(stream_hold, runs=batch_runs)}",
         flush=True,
     )
     print(

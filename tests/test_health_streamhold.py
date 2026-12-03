@@ -131,3 +131,115 @@ def test_the_row_splits_the_hold_by_step_over_the_lines_that_carry_the_split(mon
     assert health.stream_hold_line(health.parse_stream_hold(over)).endswith("other 0.00")
     # No line carries it: no clause, and never a zero per step.
     assert "by step" not in health.stream_hold_line(health.parse_stream_hold([old]))
+
+
+# --- which long flushes overlap a batch run of ours (mistakes #270) -----------
+
+
+def _consumed(clock: str, unit: str, wall: str) -> str:
+    """systemd's own line, as the user manager journals it when a run's cgroup
+    is released (copied from the 2026-12-03 10:11:05Z QA run)."""
+    return (
+        f"2026-11-18T{clock}+00:00 hyz systemd[758]: {unit}: Consumed 2h 1min 32.613s"
+        f" CPU time over {wall} wall clock time, 12G memory peak."
+    )
+
+
+#: The 2026-12-03 morning, re-dated onto the fixture day: QA 10:00-10:11Z, the
+#: backup, a day-long sweep, the 5-minute collector and a stream restart.
+_RUNS = [
+    _consumed("03:36:40", "hyxlab-backup.service", "6min 31.004s"),
+    _consumed("10:11:05", "hyxlab-qa.service", "11min 5.326s"),
+    _consumed("21:58:00", "hyxlab-sweep.service", "15h 48min 2.110s"),
+    _consumed("10:40:00", "hyxlab-stream.service", "20min 1.000s"),
+    *[_consumed(f"10:{m:02d}:41", "hyxlab-collect.service", "41.512s") for m in range(4, 44, 5)],
+    "-- No entries --",
+]
+
+
+def _longs(monkeypatch, *flushes: tuple[str, float]) -> health.StreamHold:
+    lines = [_stamp(clock, streamd.long_flush_line(held, 150000)) for clock, held in flushes]
+    lines.append(_stats("23:59:00", (14, 89.7, 22.6), monkeypatch))
+    return health.parse_stream_hold(lines)
+
+
+def test_batch_run_windows_are_the_short_runs_of_units_that_run_rarely():
+    runs = health.parse_batch_run_windows(_RUNS)
+    assert [(r.unit, f"{r.start:%H:%M:%S}", f"{r.end:%H:%M:%S}") for r in runs] == [
+        ("hyxlab-backup.service", "03:30:08", "03:36:40"),
+        ("hyxlab-qa.service", "09:59:59", "10:11:05"),
+    ], "a day-long sweep, a 5-minute writer and the stream itself explain nothing"
+    # The count that separates a cadence from a batch unit is a boundary, both sides.
+    six = [_consumed(f"0{h}:00:10", "hyxlab-x.service", "2min") for h in range(6)]
+    assert len(health.parse_batch_run_windows(six)) == 6
+    seven = [*six, _consumed("06:00:10", "hyxlab-x.service", "2min")]
+    assert health.parse_batch_run_windows(seven) == []
+    hour = health.parse_batch_run_windows([_consumed("05:00:00", "hyxlab-y.service", "1h")])
+    assert len(hour) == 1
+    over = health.parse_batch_run_windows([_consumed("05:00:00", "hyxlab-y.service", "1h 1s")])
+    assert over == []
+    other = health.parse_batch_run_windows([_consumed("05:00:00", "hylshi-lake.service", "9min")])
+    assert other == [], "another project's unit is not ours to name"
+
+
+def test_long_flushes_are_placed_against_our_own_batch_runs(monkeypatch):
+    """12-03 as it happened: two long flushes inside QA's eleven minutes and one
+    at 10:34Z that sits inside the day-long sweep, a collector cycle and
+    nothing short -- the one a pass should chase."""
+    hold = _longs(monkeypatch, ("10:08:46", 22.6), ("10:10:45", 16.7), ("10:34:11", 16.0))
+    assert [f"{ts:%H:%M:%S} {held}" for ts, held in hold.long_at] == [
+        "10:08:46 22.6",
+        "10:10:45 16.7",
+        "10:34:11 16.0",
+    ]
+    runs = health.parse_batch_run_windows(_RUNS)
+    line = health.stream_hold_line(hold, runs=runs)
+    assert line.endswith(
+        "LONG: 3 flush(es) held a whole 15 s period or more, longest 22.6 s at 11-18 10:08:46Z;"
+        " 2 of them overlap a batch run of ours (hyxlab-qa.service 11-18 10:00Z-10:11Z x2: a"
+        " measured daily cost of that run, no lever found, mistakes #270); 1 overlap(s) none --"
+        " chase those"
+    ), line
+    # Without the runs the row is what it always was; unreadable is said, never "none".
+    assert health.stream_hold_line(hold).endswith("longest 22.6 s at 11-18 10:08:46Z")
+    unread = health.stream_hold_line(hold, runs="unreadable")
+    assert unread.endswith("; overlap with our own batch runs UNREAD (journal unreadable)")
+    assert "overlap" not in health.stream_hold_line(_longs(monkeypatch), runs=runs)
+
+
+def test_overlap_is_two_intervals_and_the_narrowest_run_is_the_address(monkeypatch):
+    runs = health.parse_batch_run_windows(_RUNS)
+    # A hold is [printed time - held, printed time]: one that ENDS as QA starts
+    # touches nothing, one that ends a second in overlaps, and one that STARTS
+    # as QA's cgroup is released touches nothing either.
+    before = _longs(monkeypatch, ("09:59:59", 20.0))
+    assert health.stream_hold_line(before, runs=runs).endswith(
+        "; none of them overlaps a batch run of ours (up to 60 min)"
+    )
+    edge = _longs(monkeypatch, ("10:00:01", 20.0))
+    assert "1 of them overlap a batch run of ours (hyxlab-qa.service 11-18 10:00Z-10:11Z:" in (
+        health.stream_hold_line(edge, runs=runs)
+    )
+    assert health.stream_hold_line(edge, runs=runs).endswith("; none left to chase")
+    after = _longs(monkeypatch, ("10:11:25", 20.0))
+    assert "none of them overlaps" in health.stream_hold_line(after, runs=runs)
+    # The hold reaches BACK from the printed time: a flush printed ten seconds
+    # after QA's end began ten seconds before it.
+    straddle = _longs(monkeypatch, ("10:11:15", 20.0))
+    assert "1 of them overlap a batch run of ours (hyxlab-qa.service" in (
+        health.stream_hold_line(straddle, runs=runs)
+    )
+    # Exactly touching is not overlapping, at either end (a run on a whole second).
+    whole = health.parse_batch_run_windows([_consumed("12:10:00", "hyxlab-z.service", "10min")])
+    assert f"{whole[0].start:%H:%M:%S.%f}" == "12:00:00.000000"
+    for clock in ("12:00:00", "12:10:20"):
+        touching = health.stream_hold_line(_longs(monkeypatch, (clock, 20.0)), runs=whole)
+        assert "none of them overlaps" in touching, clock
+    # Two runs contain the flush: the shorter one is named.
+    nested = health.parse_batch_run_windows(
+        [*_RUNS, _consumed("10:30:00", "hyxlab-divergence.service", "40min 0.500s")]
+    )
+    both = health.stream_hold_line(_longs(monkeypatch, ("10:08:46", 22.6)), runs=nested)
+    assert "hyxlab-qa.service" in both and "hyxlab-divergence.service" not in both
+    only = health.stream_hold_line(_longs(monkeypatch, ("10:20:00", 16.0)), runs=nested)
+    assert "(hyxlab-divergence.service 11-18 09:50Z-10:30Z:" in only
