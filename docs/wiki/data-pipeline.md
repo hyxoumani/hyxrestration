@@ -1065,8 +1065,21 @@ as unreadable; neither is a zero. First live read 2026-10-28 08:50Z:
   75-79 s against 1.1, `count(*)` 52-55 s against 0.29 -- which is seven
   statements of ours in five modules, listed in the proposal; and old
   writer code on the new schema fails every flush (`INSERT INTO
-  book_events` -> `CatalogException: book_events is not an table`), so
-  schema and writer ship in one promote. Not built.
+  book_events` -> `CatalogException: book_events is not an table`).
+  With the REAL flush (`StreamStore.flush_outcome`, 116,600 rows, one
+  store instance before and after a by-hand split, no restart): hold
+  1.14-1.20 s against 1.76-2.39 (load 0.05, commit 0.02-0.07 against
+  0.38-0.43, close 1.05-1.11 against 1.33-1.94) and 41-44 MB written
+  against 134-191, staged CSV included. Readers, writer and a by-hand tool
+  (`collector.streamsplit --split | --roll | --unsplit`) are built on
+  branch `stream-head-split`: the writer reads its insert target from
+  the catalog on every load, so it runs on either layout; the tool takes
+  the file's owner lock (EXP-1372 -- it runs on a stopped daemon's file
+  or a copy) and its two rehearsals on copies of the real archive held
+  1.23-1.38 s for the split, 1.10-1.27 s for a roll and 13.7-15.9 s in 8
+  attaches for the inverse, row counts exact. The weekly roll inside the
+  daemon is not built. Not merged; the live
+  file is untouched.
   **What the archive's growth is made of, and what a RETENTION would do
   to it (measured 2026-12-02 20:40-20:47Z on reflink copies of the Wed
   slot in 6G transient units, stable venv, DuckDB 1.5.2; scripts and
