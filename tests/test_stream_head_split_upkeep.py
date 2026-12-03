@@ -26,8 +26,6 @@ from hyxlab import store, streamstore
 from hyxlab.streamstore import SPLIT_TABLES, StreamStore, table_parts
 from tests.test_stream_head_split_writer import T0, _counts, _feed
 
-DAY = datetime.now(UTC).strftime("%Y%m%d")
-
 
 def _parts(path) -> dict[str, list[str]]:
     with store.duck_connect(str(path), read_only=True, ledger=False) as conn:
@@ -36,7 +34,18 @@ def _parts(path) -> dict[str, list[str]]:
 
 UNSPLIT = {t: [t] for t in SPLIT_TABLES}
 SPLIT = {t: [f"{t}_base", f"{t}_head"] for t in SPLIT_TABLES}
-ROLLED = {t: [f"{t}_base", f"{t}_w{DAY}", f"{t}_head"] for t in SPLIT_TABLES}
+
+
+def _sealed_once(path) -> str:
+    """Asserts every big table is base + ONE sealed part + head, all sealed
+    under the same day, and returns that day's suffix. Read from the file
+    rather than from the clock: a day stamped at import ages with the suite,
+    and one read after the roll can sit on the other side of UTC midnight."""
+    parts = _parts(path)
+    day = parts["book_events"][1].removeprefix("book_events_")
+    assert day.startswith("w") and len(day) == 9, parts
+    assert parts == {t: [f"{t}_base", f"{t}_{day}", f"{t}_head"] for t in SPLIT_TABLES}
+    return day
 
 
 @pytest.fixture
@@ -167,11 +176,11 @@ def test_a_head_whose_oldest_row_is_a_week_old_is_sealed(split):
     out = s.flush_outcome()
     assert out.rows == 12
     assert out.layout.startswith("rolled: the head's oldest book_events row was 7.0 d old")
-    assert f"book_events_w{DAY}" in out.layout
-    assert _parts(path) == ROLLED
+    day = _sealed_once(path)
+    assert f"sealed book_events_{day}, stream_ticker_{day}, stream_trades_{day}" in out.layout
     got = _counts(path)
     for t in SPLIT_TABLES:
-        assert (got[f"{t}_base"], got[f"{t}_w{DAY}"], got[f"{t}_head"]) == (5, 4, 0)
+        assert (got[f"{t}_base"], got[f"{t}_{day}"], got[f"{t}_head"]) == (5, 4, 0)
     # Every row once through the names, and the next flush in the NEW head.
     _feed(s, 2, _ago(minutes=1))
     assert s.flush_outcome().layout is None
@@ -227,7 +236,7 @@ def test_the_question_is_asked_once_a_check_period_not_inside_every_hold(split, 
     monkeypatch.setattr(streamstore, "HEAD_ROLL_AGE_S", 6 * 86400.0)
     _feed(s, 1, _ago(minutes=1))
     assert s.flush_outcome().layout.startswith("rolled:")
-    assert asked.n == 2 and _parts(path) == ROLLED
+    assert asked.n == 2 and _sealed_once(path)
 
 
 def test_a_roll_that_fails_leaves_every_view_and_is_asked_again_next_period(split, monkeypatch):
@@ -245,7 +254,7 @@ def test_a_roll_that_fails_leaves_every_view_and_is_asked_again_next_period(spli
     assert s.flush_outcome().layout is None and _parts(path) == SPLIT
     s._layout_checked -= streamstore.LAYOUT_CHECK_S
     _feed(s, 1, _ago(minutes=1))
-    assert s.flush_outcome().layout.startswith("rolled:") and _parts(path) == ROLLED
+    assert s.flush_outcome().layout.startswith("rolled:") and _sealed_once(path)
     assert {t: s.counts()[t] for t in SPLIT_TABLES} == dict.fromkeys(SPLIT_TABLES, 11)
 
 
@@ -407,3 +416,83 @@ def test_the_unit_tree_check_looks_for_the_code_that_reads_a_request(tmp_path):
         streamsplit.next_writer_state(str(db), working_dir=wd, needs="_maintain_layout")[0]
         == "aware"
     )
+
+
+# --- QA reads the archive's state, not the owner's word -----------------------
+
+
+def _qa_head(path, now=None) -> tuple[set, str]:
+    """`_check_head_sealed` on `path`: (names failed, the line printed)."""
+    import contextlib
+    import io
+
+    from collector import qa
+
+    qa._failures.clear()
+    out = io.StringIO()
+    with (
+        store.duck_connect(str(path), read_only=True, ledger=False) as conn,
+        contextlib.redirect_stdout(out),
+    ):
+        qa._check_head_sealed(conn, now or datetime.now(UTC).replace(tzinfo=None))
+    failed = set(qa._failures)
+    qa._failures.clear()
+    return failed, out.getvalue().strip()
+
+
+def test_qa_fails_a_head_the_owner_never_sealed(split, monkeypatch):
+    """The roll that was never ASKED: no `layout FAILED` line exists to grep
+    for, and the head just grows. Read from the file, it is a week and a
+    day old."""
+    s, path = split
+    monkeypatch.setattr(streamstore.StreamStore, "_maintain_layout", lambda self, conn: None)
+    _feed(s, 3, _ago(days=8))
+    assert s.flush_outcome().layout is None
+    failed, line = _qa_head(path)
+    assert failed == {"stream head sealed on schedule"}
+    assert "8.0 d old against a 7-d roll; 0 sealed part(s)" in line and "not happening" in line
+
+
+def test_qa_passes_the_head_the_owner_sealed_and_a_young_one(split):
+    s, path = split
+    _feed(s, 3, _ago(days=8))
+    assert s.flush_outcome().layout.startswith("rolled:")
+    failed, line = _qa_head(path)
+    assert failed == set() and line.endswith("head empty; 1 sealed part(s)")
+    _feed(s, 2, _ago(days=3))
+    s.flush()
+    failed, line = _qa_head(path)
+    assert failed == set() and "3.0 d old against a 7-d roll; 1 sealed part(s)" in line
+
+
+def test_qa_allows_the_owner_its_check_period_and_no_more(split, monkeypatch):
+    from collector import qa
+
+    s, path = split
+    monkeypatch.setattr(streamstore.StreamStore, "_maintain_layout", lambda self, conn: None)
+    oldest = _ago(days=7).replace(tzinfo=None)
+    _feed(s, 1, oldest.replace(tzinfo=UTC))
+    s.flush()
+    limit = oldest + timedelta(seconds=streamstore.HEAD_ROLL_AGE_S + qa.HEAD_ROLL_SLACK_S)
+    assert _qa_head(path, now=limit)[0] == set()
+    assert _qa_head(path, now=limit + timedelta(seconds=1))[0] == {"stream head sealed on schedule"}
+
+
+def test_qa_says_an_unsplit_archive_has_no_head_to_seal(unsplit):
+    _, path = unsplit
+    failed, line = _qa_head(path)
+    assert failed == set() and line.endswith("archive not split: no head to seal")
+
+
+def test_the_stream_section_runs_the_head_check(split, monkeypatch, tmp_path):
+    from collector import qa
+
+    s, path = split
+    monkeypatch.setattr(streamstore.StreamStore, "_maintain_layout", lambda self, conn: None)
+    _feed(s, 3, _ago(days=8))
+    s.flush()
+    qa._failures.clear()
+    qa.qa_stream(26.0, path=str(path))
+    failed = set(qa._failures)
+    qa._failures.clear()
+    assert "stream head sealed on schedule" in failed

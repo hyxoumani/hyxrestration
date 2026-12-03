@@ -49,7 +49,12 @@ from hyxlab.store import (
     lock_holder,
     reset_attach_waits,
 )
-from hyxlab.streamstore import newest_recv_ts
+from hyxlab.streamstore import (
+    HEAD_ROLL_AGE_S,
+    newest_recv_ts,
+    oldest_head_recv_ts,
+    table_parts,
+)
 
 ARCHIVE = "data/hyxlab.duckdb"
 STREAM = "data/hyxstream.duckdb"
@@ -1531,6 +1536,52 @@ def slice_walk_check(walks: list[tuple[str, float, dict, int]]) -> None:
     )
 
 
+#: How far past `HEAD_ROLL_AGE_S` a head's oldest row may be before QA fails
+#: it. The owner asks once an hour and at every boot's first flush, so a
+#: healthy head is sealed within the hour; six covers a daemon that was down
+#: across the due time (which fails a dozen other checks on its own).
+HEAD_ROLL_SLACK_S = 6 * 3600.0
+
+
+def _check_head_sealed(conn, now: datetime) -> None:
+    """Is the head split's weekly roll HAPPENING?
+
+    The owner seals the head inside a flush's attach
+    (`StreamStore._maintain_layout`) and reports a failure as one journal
+    line an hour. A detector built on that line would see the roll that
+    failed and not the one that was never asked -- a store that stopped
+    checking prints nothing (the #98 mirror: an expected event inferred from
+    the events that happened). So the reading is the archive's own state,
+    against the cadence: on a split file the head's oldest `book_events` row
+    is never much more than `HEAD_ROLL_AGE_S` old. What an unsealed head
+    costs is slow and silent -- every flush's checkpoint rewrites the head's
+    row-group metadata, which is the cost the split exists to bound."""
+    name = "stream head sealed on schedule"
+    parts = table_parts(conn, "book_events")
+    if parts == ["book_events"]:
+        check(name, True, "archive not split: no head to seal")
+        return
+    oldest = oldest_head_recv_ts(conn, "book_events")
+    sealed = len(parts) - 2
+    if oldest is None:
+        check(name, True, f"head empty; {sealed} sealed part(s)")
+        return
+    age_s = (now - oldest).total_seconds()
+    late = age_s > HEAD_ROLL_AGE_S + HEAD_ROLL_SLACK_S
+    check(
+        name,
+        not late,
+        f"head's oldest book row is {age_s / 86400.0:.1f} d old against a"
+        f" {HEAD_ROLL_AGE_S / 86400.0:g}-d roll; {sealed} sealed part(s)"
+        + (
+            " -- the owner's roll is not happening: read the stream journal for"
+            " `archive layout: layout FAILED`, and if there is none the store is not asking"
+            if late
+            else ""
+        ),
+    )
+
+
 def _stream_checks(conn, hours: float, now: datetime) -> None:
     newest = newest_recv_ts(conn, "stream_trades")
     age = None if newest is None else (now - newest).total_seconds()
@@ -1539,6 +1590,7 @@ def _stream_checks(conn, hours: float, now: datetime) -> None:
         age is not None and age < 300,
         f"age {age:.0f}s" if age is not None else "no trades",
     )
+    _check_head_sealed(conn, now)
 
     bad = conn.execute(
         "SELECT count(*) FROM stream_trades WHERE recv_ts > ? - INTERVAL 1 HOUR *"
