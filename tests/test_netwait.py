@@ -249,6 +249,25 @@ def test_a_looped_unit_of_work_gives_up_on_an_outage_longer_than_one_pause() -> 
     assert p.block()["healed"] == 0 and p.waited_s == 900.0
 
 
+def test_the_same_outage_costs_a_loop_exactly_one_unit_of_work() -> None:
+    """The sentence in mistakes #267 -- "thirty seconds later the same outage
+    would have cost one market" -- as arithmetic rather than a reading of the
+    code: the first unit's pause gives up at 15 min, the SECOND unit's pause
+    is the one the link comes back inside, and everything after it runs."""
+    clock = FakeClock()
+    p = _pause(clock, up_at=CARRIER_LOSS_S)
+    lost = 0
+    for _unit in range(5):
+        try:
+            # A unit fails while the link is down and succeeds once it is back.
+            p.run(Timeouts(clock, fails=1 if clock.t < CARRIER_LOSS_S else 0), "0xabc")
+        except requests.ReadTimeout:
+            lost += 1
+    assert lost == 1
+    assert (p.n, p.healed, p.recovered) == (2, 1, 1)
+    assert p.waited_s < p.total_s  # and budget left for the rest of the run
+
+
 def test_a_required_call_waits_out_an_outage_longer_than_one_pause() -> None:
     clock = FakeClock()
     p = _pause(clock, up_at=CARRIER_LOSS_S)
