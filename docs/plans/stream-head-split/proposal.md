@@ -78,8 +78,9 @@ attach read-only at 512 MiB / 2 threads, as the shadow does.
   (0.88 s); a 1-hour ordered read of 10.9M rows 3.26 s (2.93 s today,
   +11%).
 - **What is left of a flush is the file's floor:** ~17 MB and ~1.1 s that any
-  write attach to this file pays whatever it touched (the pointer list of
-  all ~198k row groups). A separate head file removes that too (3 MB,
+  write attach to this file pays whatever it touched (read here as "the
+  pointer list of all ~198k row groups" -- true of the seconds, refuted for
+  the megabytes on 2026-12-03, see 'A retention by `DROP TABLE`'). A separate head file removes that too (3 MB,
   under 0.44 s) and is what would move every reader; the in-file split takes
   108 of the 125 MB without it. The floor shrinks only with the file's
   row-group count -- a retention, the user's standing item (e).
@@ -145,6 +146,57 @@ shadow's poll on the live daemon (bench 1.41-1.47 -> 0.16-0.50 s).
    tables from `duckdb_tables()` and would list `_base`/`_head` and no
    `book_events`. That is a grep of one checkout, not an audit of 1,286 SQL
    sites; the sibling's files are not this lab's to edit.
+
+## A retention by `DROP TABLE`, measured (2026-12-03 09:23Z, 09:24Z)
+
+The proposal said a retention on a split file is `DROP TABLE` of a sealed
+part and left it unmeasured. Two runs, each on a fresh reflink copy of
+`hyxstream.Thu.duckdb` (484.7 GiB, 1,985,461 used blocks of 256 KiB), 6G
+unit, stable venv, the branch's store (`~/scratch/tmp/split/drop.py`,
+`drop1.out`, `drop2.out`; copies deleted). The file is split through a real
+flush, then ALL THREE BASES are dropped in one transaction -- 24.9B rows,
+the only multi-billion-row parts a copy has, so an upper bound on dropping
+one sealed week (~1/8 of it). A NO-OP is a write attach that inserts one
+row into a one-column table: what it holds and writes is the file's floor.
+
+| | hold | written |
+|---|---|---|
+| no-op, unsplit | 1.01-1.08 s | 16.5-20.2 MB |
+| no-op, split | 1.03-1.04 s | 15.5-20.5 MB |
+| **drop the three bases** | **10.38 s, 10.42 s** (commit 8.19-8.25, close 2.17-2.19) | 42.4-43.1 MB |
+| no-op, bases dropped | **0.21 s** | 20.8-22.9 MB |
+| real flush, unsplit | 1.67-1.84 s | 140-159 MB |
+| real flush, split | 1.10-1.37 s | 43-45 MB |
+| real flush, bases dropped | 0.30-0.48 s | 45-49 MB |
+
+- **The drop is cheap and bounded:** one hold of 10.4 s for the whole
+  archive's history, 43 MB written, anon RSS 169-219 MB, no row read.
+  `free_blocks` went 42 -> 1,968,793 and the file stayed 484.7 GiB: the
+  space is reusable INSIDE the file, so the file stops growing until new
+  rows have consumed it; nothing returns to the filesystem.
+- **The time floor follows what the file HOLDS.** The same no-op attach is
+  1.03 s with the bases present and 0.21 s without them; a real flush
+  1.10-1.37 s -> 0.30-0.48 s. This is the "~1.1 s that any write attach
+  pays" of 'What was measured', now measured at its other end.
+- **The byte floor does not.** The no-op attach writes 15.5-20.5 MB before
+  the drop and 20.8-22.9 MB AFTER it, with almost no row group left in the
+  file. So the bytes are not "the pointer list of all ~198k row groups", as
+  this page said: that sentence explained the seconds and was wrong about
+  the megabytes. What both readings share is the file's TOTAL block count
+  (1.985M, used or free; ~8-11 B a block). A second file agrees to within
+  a factor of two: the same no-op attach on a reflink copy of
+  `hyxlab.Thu.duckdb` (40.9 GiB, 167,430 blocks) writes 0.93-1.23 MB,
+  5.6-7.3 B a block, and on the 90-block shadow ledger a constant ~0.4 MB
+  (`floor.py`, `floor.out`). Two sizes are a line through two points, not a
+  mechanism -- but the direction is not in doubt, and the separate head
+  FILE's 2.9-3.4 MB fits it too. So no retention inside this file lowers
+  the ~20 MB a flush writes for the file's sake (115 GB/day at 5,760
+  flushes); only a smaller FILE does.
+
+For the user's standing item (e): on a split file a retention is one DROP
+per sealed week -- seconds of hold, no chunked delete -- and what it buys
+is the hold (every reader's wait) and the file's growth, not the device
+writes.
 
 ## Build order
 
@@ -309,5 +361,7 @@ shadow's poll on the live daemon (bench 1.41-1.47 -> 0.16-0.50 s).
 - `--unsplit` at depth: the rehearsal moved 700k rows; a week of head is
   ~3.5B. The chunk size comes from a 55M-row `INSERT ... SELECT` (26-29 s,
   3.8 GB peak RSS in a 6G unit), not from a run of the tool at that size.
-- A retention on top: with sealed weeks it becomes `DROP TABLE`, no chunked
-  delete -- one more reason the two levers compose rather than compete.
+- A retention on top was measured on 2026-12-03 -- see 'A retention by
+  `DROP TABLE`' below. What is still unmeasured there: one sealed WEEK
+  (the copy's only multi-billion-row parts are the bases), and a file
+  with HALF its blocks free rather than 99%.
