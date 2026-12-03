@@ -503,6 +503,14 @@
   hyxrestration/*.jsonl`; a last `stop_reason` of `tool_use` is a cut),
   never accepted as `CLEARED`. Raising the cap is the USER's: it bounds
   what a run spends.
+- A unit's LAST words can be missing from `journalctl --user-unit=X`: a
+  line written by a child as the unit empties carries no unit field
+  (journald reads it from `/proc/<pid>`, and the writer is gone). Both
+  12-03 `Error: Reached max turns (120)` lines are in the journal as
+  `autoloop.sh[<tee's pid>]` with no `_SYSTEMD_USER_UNIT` (mistakes #269).
+  When a failed run ends without saying why, re-read the same seconds with
+  no unit filter (`journalctl --utc --since ... -t <identifier>`) before
+  concluding it said nothing.
 - `claude -p` exits 1 for every refusal it cannot act on -- usage limit
   (2026-10-24) and an expired OAuth session (`Failed to authenticate: OAuth
   session expired and could not be refreshed`, 3 runs 11-04 14:15Z..11-05

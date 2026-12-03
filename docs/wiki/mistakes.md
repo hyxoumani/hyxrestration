@@ -5772,9 +5772,21 @@ Format: what happened → root cause → error type → prevention tier
     Reached max turns (N)` and exits 1 (reproduced with N=1 from a scratch
     directory); the digest's RECENT line read `exit-code/1` and quoted the
     launcher's opening `budget ... deadline` line, and the 08:15Z run's
-    own cold start read the 03:53Z one as `CLEARED` and moved on. The
-    kept output (`data/autoloop.last.out`) is truncated at the next
-    start, so by the time a pass could read it it was this pass's.
+    own cold start read the 03:53Z one as `CLEARED` and moved on. The kept output (`data/autoloop.last.out`) is truncated at the next
+    start, so by the time a pass could read it it was this pass's. **The
+    line was in the journal all along, where no unit-scoped read finds
+    it:** `Error: Reached max turns (120)` at 03:53:55Z and 09:26:28Z,
+    identifier `autoloop.sh`, `_TRANSPORT=stdout`, written by the
+    launcher's `tee` (a child) as the unit emptied -- and carrying no
+    `_SYSTEMD_USER_UNIT`, no `_SYSTEMD_CGROUP`, no `_COMM`: journald
+    reads those from `/proc/<pid>` and the writer was gone. So
+    `journalctl --user-unit=hyxlab-autoloop.service` returns the run
+    without its last words, and so does the digest's last-line reader
+    (it follows the main PID). This pass's own cold start read "claude
+    printed nothing" off that filter before the transcripts said
+    otherwise. The launcher's naming line is an `echo` from the main
+    process, which the unit filter has always returned (the 11-27
+    `REFUSED` lines).
     Fixed (923663c): the cap is exported (`AUTOLOOP_MAX_TURNS`);
     `scripts/autoloop_turns.py` counts what the run has spent from its
     own transcript (the same count that reads 120 on both cut runs; a
