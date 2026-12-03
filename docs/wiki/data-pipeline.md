@@ -1403,8 +1403,9 @@ as unreadable; neither is a zero. First live read 2026-10-28 08:50Z:
   budgets cut.** After the 11-30 and 12-01 aborts the 12-02 run walked
   94,593 markets in 15.82 h and still left 7 series `TRUNCATED`, 294.8 h
   of close-time behind between them; the 12-03 run, on its own slot
-  behind a run that exited 0, cut the same seven again and ran over
-  15 h. The walk is the wrong thing to watch while series sit at their
+  behind a run that exited 0, cut five of the same seven again (177.1 h
+  between them; KXXRP and KXXRPD caught up) and ran 15.58 h over 93,976
+  markets. The walk is the wrong thing to watch while series sit at their
   budget (every run walks the same budget-shaped total); the frontiers
   are what move: KXETHD closing 6.6 h a day, KXSOLD/KXSOLE 12, the daily
   batch series (KXNASDAQ100U: one 2,800-3,200-market batch a run against
