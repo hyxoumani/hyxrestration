@@ -1048,6 +1048,25 @@ as unreadable; neither is a zero. First live read 2026-10-28 08:50Z:
   flushes into, rolled into the big file once a day, makes the per-flush
   rewrite follow a day of row groups instead of the archive's), which
   moves every reader of `book_events` -- a design item, not taken.
+  **Measured 2026-12-03 (reflink copy of the Wed slot, 6G unit, stable
+  venv; `docs/plans/stream-head-split/proposal.md`): the split does not
+  need a second file.** Rename the table to `book_events_base`, flush
+  into `book_events_head`, and leave the NAME as a view (`UNION ALL`):
+  the migration is 1.02 s and 16 MB with no row copied; a flush's close
+  writes 16-26 MB against 115-133 and takes 1.10-1.30 s against
+  1.96-2.07; a shadow-shaped poll holds 0.16-0.50 s against 1.41-1.47,
+  because a cursor past the base's newest row prunes the base on its
+  table-level statistics (with head rows INSIDE the base's time range
+  there is no saving: 1.71-2.09 s). 54 sealed tables behind the view
+  cost the plan 0.004 s, and a weekly roll is another rename (1.06 s).
+  What is left, ~17 MB and ~1.1 s a flush, is the file's own floor (a
+  separate head file: 3 MB, under 0.44 s). What it breaks: an UNFILTERED
+  aggregate through the view loses the statistics fold -- `max(recv_ts)`
+  75-79 s against 1.1, `count(*)` 52-55 s against 0.29 -- which is seven
+  statements of ours in five modules, listed in the proposal; and old
+  writer code on the new schema fails every flush (`INSERT INTO
+  book_events` -> `CatalogException: book_events is not an table`), so
+  schema and writer ship in one promote. Not built.
   **What the archive's growth is made of, and what a RETENTION would do
   to it (measured 2026-12-02 20:40-20:47Z on reflink copies of the Wed
   slot in 6G transient units, stable venv, DuckDB 1.5.2; scripts and
