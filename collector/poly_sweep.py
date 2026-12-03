@@ -449,6 +449,29 @@ def _fetch_market(sess, m, cond, pair, watermarks, now, batch) -> None:
     time.sleep(REQUEST_PAUSE_S)
 
 
+class _EnumerationSession:
+    """The Gamma keyset walk's session: each page `get` through the run's
+    outage pause as a REQUIRED call, probing Gamma's own host.
+
+    WHY (mistakes #267). The per-market loop has ridden outages since #172;
+    the enumeration in front of it did not, on the reasoning that it is a few
+    minutes of a 6-8 h run. On 2026-12-03 the wired link lost carrier 3 min
+    45 s into it and the first page to time out raised through
+    `iter_markets_by_volume` and out of `main`: no market fetched, the day's
+    slot spent. Wrapping the PAGE (not the walk) keeps the cursor: the walk
+    resumes at the page that failed. Here rather than in the client, so the
+    stream daemon's one-page top-volume refresh keeps its own handling."""
+
+    def __init__(self, sess: requests.Session, pause: OutagePause) -> None:
+        self._sess, self._pause = sess, pause
+        self._hosts = [urlparse(poly.GAMMA).hostname or ""]
+
+    def get(self, url: str, **kw):
+        return self._pause.run_required(
+            lambda: self._sess.get(url, **kw), "enumeration", hosts=self._hosts
+        )
+
+
 def resolved_complete(store) -> set[str]:
     """`Store.poly_resolved_complete`, or the empty set with a line when the
     archive cannot answer: the fallback is the old behaviour (fetch every
@@ -474,12 +497,18 @@ def sweep(
     poly.reset_retry_counts()
 
     now = datetime.now(UTC)
+    # The two hosts the per-market fetches call. Gamma is the enumeration's
+    # alone, and is probed for it by name (`_EnumerationSession`).
+    pause = OutagePause(
+        [urlparse(u).hostname or "" for u in (poly.CLOB, poly.DATA_API)], tag="poly"
+    )
+    listing = _EnumerationSession(sess, pause)
     print("[poly] enumerating markets via Gamma (volume-desc)...", flush=True)
-    markets = poly.iter_markets_by_volume(min_volume, closed=False, session=sess)
+    markets = poly.iter_markets_by_volume(min_volume, closed=False, session=listing)
     n_open = len(markets)
     closed_floor = (now - timedelta(days=include_closed_days)).strftime("%Y-%m-%d")
     markets += poly.iter_markets_by_volume(
-        min_volume, closed=True, session=sess, end_date_min=closed_floor
+        min_volume, closed=True, session=listing, end_date_min=closed_floor
     )
     if limit:
         markets = markets[:limit]
@@ -539,10 +568,6 @@ def sweep(
     # HTTPError and 4 ConnectionError under one integer. Keyed by class, a
     # rising total is actionable without a journal scrape.
     error_classes: dict[str, int] = {}
-    # The two hosts the per-market fetches call (Gamma is enumeration only).
-    pause = OutagePause(
-        [urlparse(u).hostname or "" for u in (poly.CLOB, poly.DATA_API)], tag="poly"
-    )
     t0 = time.monotonic()
     t_line = t0
     ids = [m.get("conditionId") or "" for m in markets]

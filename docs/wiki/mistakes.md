@@ -5678,6 +5678,64 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+267. **2026-12-03 04:19:15Z -- one read timeout on one page of the poly
+    sweep's enumeration spent the day's slot** (class: #172's own -- a fault
+    class a LOOP was taught to survive, with the code in front of the loop
+    left outside on the argument that it is short; and #97, "the same shape
+    one level over", carried in a comment instead of fixed). The wired
+    port lost carrier 04:18:44Z -> 04:43:56Z (`r8169 ... enp7s0: Link is
+    Down` / `Up`, 25 min 12 s, one episode) with the box wired-only since
+    12-02 21:29:50Z, so there was no second leg. The poly sweep had started
+    on its 04:15:00Z slot and was 3 min 44 s into the Gamma keyset walk --
+    which takes 4 min 08-14 s on every one of the last five runs, so the
+    drop landed in its last ~25 s. The request in flight timed out at
+    04:19:15Z, `requests.exceptions.ReadTimeout` went through
+    `iter_markets_by_volume` (whose 5/15/45 s ladder is keyed on the BODY
+    of an answer and catches no exception) and out of `main`: exit 1, 1.5 s
+    of CPU, no market fetched, and the timer stamp says the slot was taken.
+    Nothing reran it until the 08:15Z pass read the digest's FAILED row and
+    started the unit by hand (08:16:08Z, 19,466 markets enumerated by
+    08:20:21Z) -- four hours later, and only because a pass happened to be
+    due. `OutagePause` (#172, 11-10) exists for exactly this event and was
+    wired to the per-market loop with the comment `Gamma is enumeration
+    only`; thirty seconds later the same outage would have cost one market
+    (pause 1 gives up at 15 min, the next market's pause heals at 25). The
+    kalshi sweep has the same shape and worse odds per request: its whole
+    series list is ONE `sess.get` with no ladder, in front of a 12-hour
+    run, and it too built its pause after the request it most needed it
+    for. Fixed (`netwait.OutagePause.run_required`): a call the run cannot
+    proceed without may spend the whole remaining run budget in one pause
+    (2,700 s; the loop's 900 s per-pause cap would have given up on this
+    outage, and giving up early buys nothing where there is no next unit),
+    is retried after every pause that heals up to `REQUIRED_PAUSES` = 3,
+    and retries a transport error with the venue REACHABLE on 5 s / 15 s --
+    both arms bounded by count, because a probe that flaps heals every
+    pause having waited nothing and the run budget never moves. The poly
+    sweep wraps each keyset PAGE (`poly_sweep._EnumerationSession`, probing
+    Gamma's host, which the loop's pause does not name), so the walk
+    resumes on the cursor it lost; the kalshi sweep wraps its series list.
+    Both in the sweeps, not the clients: `collector/venues/*.py` are in the
+    stream daemon's import closure and this ships with no restart.
+    Rehearsed on the real Gamma walk with the third request raising and
+    the probe down for 25 s: 300 markets, the same condition ids in the
+    same order as a clean walk, the failed cursor requested twice. 13
+    tests, 24 mutants, 24 killed (2 only after a test was added: the CLOSED
+    walk was not driven through the pause by any test, and an outage met
+    with no run budget left was indistinguishable from a hiccup). Found on
+    the way: `OutagePause` took `time.sleep` as a default ARGUMENT, bound
+    at import, so the 11-10 sweep test that stubs `netwait.time.sleep` had
+    slept 20 real seconds past its own stub on every suite run since; it
+    is resolved per call now, as the probe always was. NOT covered, by
+    choice: an `HTTPError` on either enumeration (the venue answered; the
+    kalshi series list still dies on one 502), and an outage past 45 min,
+    which fails the unit loudly as before. **Rule: when a loop is taught
+    to survive a fault, walk BACKWARDS from the loop to the process's
+    first request and ask the same question of every call on the way -- the
+    calls with no next unit to move on to are the ones a failure costs the
+    whole run, and "it is only N minutes of the run" is the daily
+    probability, not a reason. A required call wants the opposite bounds
+    from a looped one: wait longer, give up later, retry the hiccup.**
+
 266. **2026-12-02 10:00Z -- QA printed PASS for `streamd flush stalls stay
     inside the buffer` over the day the buffer died 26 times** (class: #100
     again -- a detector of LOSS that reads only what a living daemon wrote

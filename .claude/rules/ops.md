@@ -1284,6 +1284,18 @@
   `NOT PUBLISHED` (unit FAILED) means the LIVE file is torn and the slot
   still holds the last good copy -- do not re-run the backup, scan and
   repair the live file first.
+- A sweep's ENUMERATION is a required call, not a unit of work: both daily
+  sweeps route it through `netwait.OutagePause.run_required` since
+  2026-12-03 (one pause may spend the whole 2,700 s run budget; a transport
+  error with the venue reachable is retried on 5/15 s). Before that one
+  `ReadTimeout` on one Gamma page, 25 s from the end of a 4-min walk, spent
+  the poly sweep's day (mistakes #267). A daily unit that FAILED minutes
+  after its start with a transport traceback is restarted by hand
+  (`systemctl --user start --no-block <unit>`) unless its next slot is
+  nearer than its wall; then read the done line's `net_pauses`
+  (`transport_retries` is the reachable-venue arm, never an outage). An
+  `HTTPError` on an enumeration and an outage past 45 min still fail the
+  unit -- loudly, by design.
 - The collector's cycle spool (`data/collect_spool`, `cycle-*.json.gz` since
   2026-12-01 20:25Z) holds 24 h of skipped cycles, 288 files / 52 MiB,
   ~105 kB each; before that it held 2 h of plain JSON and dropped 36 cycles
