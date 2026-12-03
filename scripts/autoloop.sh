@@ -52,6 +52,21 @@
 # working mode's "user-only credential -- stop and NAME it", so the launcher
 # names it: the same sentinel grep against the kept output, exit 75, with
 # the line that says whose item it is.
+#
+# The turn cap is the run's SECOND budget, and until 2026-12-03 only this
+# file knew its number. `claude -p --max-turns N` ends the process after N
+# assistant turns wherever it is -- between a tool call and its result --
+# printing `Error: Reached max turns (N)` and exiting 1. Both 12-03 runs
+# (02:15Z, 08:15Z) ended there: exactly 120 turns each, the last one an
+# unanswered tool call, 99 and 71 minutes into a 170-minute budget, filed
+# `exit-code/1` with the pass given no number to stop before (mistakes
+# #269). The cap stays where it has been since 2026-07-12: it bounds what
+# one run SPENDS on an account with a weekly limit (reached 2026-11-27),
+# and raising it is the user's call, not a pass's. What changes is that it
+# is no longer private: exported (`AUTOLOOP_MAX_TURNS`), countable by the
+# pass from its own transcript (`scripts/autoloop_turns.py`), and a run
+# that reaches it anyway is named as cut mid-work and keeps its exit 1 --
+# that one IS a failure, and the next pass reads `git status` first.
 set -euo pipefail
 
 main() {
@@ -93,6 +108,10 @@ main() {
   GRACE_S="${AUTOLOOP_GRACE_S:-300}"
   AUTOLOOP_DEADLINE=$(( $(date +%s) + BUDGET_S ))
   export AUTOLOOP_DEADLINE
+  # The second budget (see the header): a spend bound, exported so the pass
+  # can plan against it -- `python scripts/autoloop_turns.py` reads what is left.
+  AUTOLOOP_MAX_TURNS="${AUTOLOOP_MAX_TURNS:-120}"
+  export AUTOLOOP_MAX_TURNS
   echo "[autoloop] budget ${BUDGET_S}s; deadline $(date -u -d "@${AUTOLOOP_DEADLINE}" +%H:%M:%SZ) (AUTOLOOP_DEADLINE=${AUTOLOOP_DEADLINE})"
 
   # The limit message is one line of claude's own output; `tee` keeps it
@@ -103,7 +122,7 @@ main() {
   timeout --signal=TERM --kill-after="$GRACE_S" "$BUDGET_S" \
     "$claude_bin" -p "$(cat scripts/autoloop-prompt.md)" \
     --dangerously-skip-permissions \
-    --max-turns 120 2>&1 | tee "$capture" || rc=$?
+    --max-turns "$AUTOLOOP_MAX_TURNS" 2>&1 | tee "$capture" || rc=$?
 
   case "$rc" in
     0) return 0 ;;
@@ -121,6 +140,11 @@ main() {
   if auth_line=$(grep -m1 -E "Failed to authenticate|OAuth session expired|Not logged in|run /login" "$capture"); then
     echo "[autoloop] claude REFUSED (expired credential, a USER item: re-authenticate claude on this box -- no pass can; the timer is the retry): ${auth_line} -- exit 75 (EX_TEMPFAIL), not ${rc}"
     return 75
+  fi
+  local turns_line
+  if turns_line=$(grep -m1 -E "Reached max turns" "$capture"); then
+    echo "[autoloop] turn cap ${AUTOLOOP_MAX_TURNS} reached with $(( AUTOLOOP_DEADLINE - $(date +%s) ))s of the ${BUDGET_S}s budget left (${turns_line}): the pass was CUT mid-work at an arbitrary tool call -- the next pass reads git status before anything else; exit ${rc}, a failure, not a stop"
+    return "$rc"
   fi
   return "$rc"
 }

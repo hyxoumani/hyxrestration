@@ -16,6 +16,7 @@ file -- the precondition lives there (`test_unit_memory_caps` precedent).
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -33,12 +34,13 @@ UNIT = REPO / "scripts" / "systemd" / "hyxlab-autoloop.service"
 
 FAKE_CLAUDE = """#!/usr/bin/env bash
 # Records what the launcher handed it, then behaves as FAKE_MODE says.
-args="$*"; printf 'deadline=%s\\nargs=%s\\n' "${AUTOLOOP_DEADLINE:-UNSET}" "${args//$'\\n'/ }" > "$FAKE_OUT"
+args="$*"; printf 'deadline=%s\\nmaxturns=%s\\nargs=%s\\n' "${AUTOLOOP_DEADLINE:-UNSET}" "${AUTOLOOP_MAX_TURNS:-UNSET}" "${args//$'\\n'/ }" > "$FAKE_OUT"
 case "${FAKE_MODE:-hang}" in
   hang) exec sleep 60 ;;
   exit) exit "${FAKE_RC:-0}" ;;
   limit) echo "You've hit your weekly limit · resets 1pm (America/Chicago)"; exit 1 ;;
   auth) echo "Failed to authenticate: OAuth session expired and could not be refreshed"; exit 1 ;;
+  maxturns) echo "Error: Reached max turns (${AUTOLOOP_MAX_TURNS})"; exit 1 ;;
   rewrite) cat "$FAKE_REWRITE" > "$FAKE_SCRIPT"; exit 0 ;;
 esac
 """
@@ -65,6 +67,12 @@ def _script_defaults() -> tuple[int, int]:
     grace = re.search(r"AUTOLOOP_GRACE_S:-(\d+)", text)
     assert budget and grace, "the launcher must default both AUTOLOOP_BUDGET_S and AUTOLOOP_GRACE_S"
     return int(budget.group(1)), int(grace.group(1))
+
+
+def _script_max_turns() -> int:
+    m = re.search(r"AUTOLOOP_MAX_TURNS:-(\d+)", SCRIPT.read_text())
+    assert m, "the launcher must default AUTOLOOP_MAX_TURNS"
+    return int(m.group(1))
 
 
 @pytest.fixture
@@ -110,7 +118,9 @@ def test_budget_spent_is_a_designed_stop(root: Path) -> None:
     assert t0 + 1 <= deadline <= t0 + 3, (
         "AUTOLOOP_DEADLINE must be start + budget, exported to the child"
     )
-    assert "--max-turns 120" in out["args"]
+    cap = _script_max_turns()
+    assert f"--max-turns {cap}" in out["args"], "the cap handed to claude is the script's default"
+    assert out["maxturns"] == str(cap), "AUTOLOOP_MAX_TURNS must be exported to the child"
 
 
 def test_child_exit_code_passes_through(root: Path) -> None:
@@ -200,6 +210,88 @@ def test_expired_credential_refusal_is_filed_as_a_user_item_not_a_crash(root: Pa
     assert "Failed to authenticate" in kept
 
 
+def test_turn_cap_reached_is_named_as_a_pass_cut_mid_work(root: Path) -> None:
+    """`claude -p --max-turns N` ends the process after N assistant turns
+    wherever it is, prints `Error: Reached max turns (N)` and exits 1
+    (measured 2026-12-03 with N=1 from a scratch directory). Both 12-03 runs
+    ended that way at N=120 with a tool call unanswered and over an hour of
+    budget left, and the digest's RECENT line carried only the launcher's
+    opening `budget ... deadline` line (mistakes #269). The exit stays 1 --
+    work WAS cut -- but the launcher says what cut it and what it leaves."""
+    proc = _run(root, {"FAKE_MODE": "maxturns", "AUTOLOOP_MAX_TURNS": "7"})
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    last = proc.stdout.strip().splitlines()[-1]
+    assert last.startswith("[autoloop] turn cap 7 reached with "), last
+    assert "Reached max turns (7)" in last, "claude's own line must reach the journal"
+    assert "CUT mid-work" in last and "git status" in last
+    assert "--max-turns 7" in _fake_out(root)["args"], "the env override reaches claude"
+    plain = _run(root, {"FAKE_MODE": "exit", "FAKE_RC": "1"})
+    assert "turn cap" not in plain.stdout, "a 1 without the sentinel is not blamed on the cap"
+
+
+TURNS = REPO / "scripts" / "autoloop_turns.py"
+
+
+def _transcript(directory: Path, name: str, rows: list[dict]) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / name
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows) + '{"type": "assist')
+    return path
+
+
+def _assistant(msg_id: str, **extra: object) -> dict:
+    return {"type": "assistant", "message": {"id": msg_id, "content": []}, **extra}
+
+
+def test_a_pass_can_count_the_turns_it_has_spent(tmp_path: Path) -> None:
+    """The cap is a budget only if the pass can read what is left of it. The
+    reading comes from the run's own transcript: distinct assistant message
+    ids -- one message is written as several entries (thinking, then each tool
+    call) and is ONE turn; a sub-agent's messages are not the run's; the last
+    line may be half-written. Both cut 12-03 transcripts read exactly 120 on
+    this count against `--max-turns 120`."""
+    home = tmp_path / "home"
+    root = tmp_path / "proj"
+    root.mkdir()
+    directory = home / ".claude" / "projects" / str(root.resolve()).replace("/", "-")
+    old = _transcript(directory, "old.jsonl", [_assistant(f"o{i}") for i in range(50)])
+    os.utime(old, (time.time() - 3600, time.time() - 3600))
+    rows = [
+        {"type": "user", "message": {"content": "go"}},
+        _assistant("m1"),
+        _assistant("m1"),
+        _assistant("m2"),
+        _assistant("side", isSidechain=True),
+        _assistant("m3"),
+    ]
+    _transcript(directory, "new.jsonl", rows)
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "AUTOLOOP_ROOT": str(root)}
+    run = [shutil.which("python3") or "python3", str(TURNS)]
+    capped = subprocess.run(
+        run, env={**env, "AUTOLOOP_MAX_TURNS": "20"}, capture_output=True, text=True
+    )
+    assert capped.returncode == 0, capped.stderr
+    assert capped.stdout.startswith("turns: 3 used of 20 (17 left) -- session new"), capped.stdout
+    assert "UNDER 15" not in capped.stdout
+    tight = subprocess.run(
+        run, env={**env, "AUTOLOOP_MAX_TURNS": "10"}, capture_output=True, text=True
+    )
+    assert "turns: 3 used of 10 (7 left) -- UNDER 15: commit" in tight.stdout, tight.stdout
+    bare = subprocess.run(run, env=env, capture_output=True, text=True)
+    assert "turns: 3 used, cap UNKNOWN" in bare.stdout, "an unset cap is said, never read as no cap"
+    empty = subprocess.run(
+        run, env={**env, "AUTOLOOP_ROOT": str(tmp_path)}, capture_output=True, text=True
+    )
+    assert empty.returncode == 1 and "turns: UNREAD" in empty.stdout
+
+
+def test_prompt_names_the_turn_cap() -> None:
+    """The pass is told the second budget exists and how to read it."""
+    text = PROMPT.read_text()
+    assert "AUTOLOOP_MAX_TURNS" in text
+    assert "scripts/autoloop_turns.py" in text
+
+
 def test_lock_holder_skips(root: Path) -> None:
     """The flock guard is unchanged: a held lock skips with exit 0 and never
     reaches claude."""
@@ -256,8 +348,9 @@ def test_in_place_rewrite_during_the_run_does_not_break_the_launcher(root: Path)
     # short lines looked the same and were not -- an unwrapped launcher
     # passed when its offset landed exactly on a line's `#` (1 in 71).
     body = SCRIPT.read_text().split("\n", 1)[1]
-    assert len(SCRIPT.read_bytes()) < 8000, "grow the comment line with the launcher"
-    prepended = "#!/usr/bin/env bash\n# " + ")" * 8000 + "\n" + body
+    # Derived, not a constant: the launcher outgrew a fixed 8000 on 2026-12-03.
+    pad = len(SCRIPT.read_bytes()) + 2000
+    prepended = "#!/usr/bin/env bash\n# " + ")" * pad + "\n" + body
     rewrite = root / "rewrite.sh"
     rewrite.write_text(prepended)
     rewrite.chmod(rewrite.stat().st_mode | stat.S_IXUSR)

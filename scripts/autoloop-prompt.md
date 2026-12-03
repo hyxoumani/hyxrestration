@@ -23,3 +23,13 @@ finish and commit what is in flight, write the status line, and end the
 turn WITHOUT arming — the hyxlab-autoloop timer (6h) is the armed next
 turn. Never arm a wakeup that lands after the deadline: a pass cut by the
 kill leaves uncommitted work for the next run to inherit unread.
+
+Turns are a second budget, and usually the tighter one: the launcher runs
+this process under `--max-turns` (`AUTOLOOP_MAX_TURNS`, env), and at that
+turn the process ends between a tool call and its result, exit 1, whatever
+is uncommitted. One assistant message is one turn however many tool calls
+it carries, so batch independent calls. `.venv/bin/python
+scripts/autoloop_turns.py` prints what is left; read it with `date +%s`
+before starting a ship, and under 15 left commit what is in flight, write
+the status line and end the turn. If the previous run's last journal line
+is `[autoloop] turn cap N reached`, read `git status` before anything else.
