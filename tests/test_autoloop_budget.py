@@ -41,6 +41,7 @@ case "${FAKE_MODE:-hang}" in
   limit) echo "You've hit your weekly limit · resets 1pm (America/Chicago)"; exit 1 ;;
   auth) echo "Failed to authenticate: OAuth session expired and could not be refreshed"; exit 1 ;;
   maxturns) echo "Error: Reached max turns (${AUTOLOOP_MAX_TURNS})"; exit 1 ;;
+  words) printf 'working on it\\nAPI Error: 529 overloaded_error\\n\\n   \\n'; exit 1 ;;
   rewrite) cat "$FAKE_REWRITE" > "$FAKE_SCRIPT"; exit 0 ;;
 esac
 """
@@ -241,6 +242,28 @@ def _transcript(directory: Path, name: str, rows: list[dict]) -> Path:
 
 def _assistant(msg_id: str, **extra: object) -> dict:
     return {"type": "assistant", "message": {"id": msg_id, "content": []}, **extra}
+
+
+def test_an_unnamed_failure_has_its_last_words_quoted_by_the_launcher(root: Path) -> None:
+    """A non-zero exit with no sentinel still passes through unchanged -- but
+    the launcher's own process says what claude said last. `tee` writes the
+    same line to the journal as the unit empties, where it arrives with no
+    unit field: both 2026-12-03 `Error: Reached max turns (120)` lines were
+    invisible to `journalctl --user-unit` and to the digest (mistakes #269)."""
+    proc = _run(root, {"FAKE_MODE": "words"})
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert proc.stdout.strip().splitlines()[-1] == (
+        "[autoloop] claude exited 1; its last line: API Error: 529 overloaded_error"
+    ), proc.stdout
+    silent = _run(root, {"FAKE_MODE": "exit", "FAKE_RC": "3"})
+    assert silent.returncode == 3
+    assert silent.stdout.strip().splitlines()[-1] == (
+        "[autoloop] claude exited 3; its last line: <printed nothing>"
+    ), silent.stdout
+    # The named exits keep their own last line; a clean exit prints neither.
+    for mode in ("limit", "auth", "maxturns"):
+        assert "its last line:" not in _run(root, {"FAKE_MODE": mode}).stdout, mode
+    assert "its last line:" not in _run(root, {"FAKE_MODE": "exit", "FAKE_RC": "0"}).stdout
 
 
 def test_a_pass_can_count_the_turns_it_has_spent(tmp_path: Path) -> None:

@@ -146,6 +146,14 @@ main() {
     echo "[autoloop] turn cap ${AUTOLOOP_MAX_TURNS} reached with $(( AUTOLOOP_DEADLINE - $(date +%s) ))s of the ${BUDGET_S}s budget left (${turns_line}): the pass was CUT mid-work at an arbitrary tool call -- the next pass reads git status before anything else; exit ${rc}, a failure, not a stop"
     return "$rc"
   fi
+  # Any other non-zero exit: claude's last words, said by THIS process. `tee`
+  # already sent them to the journal, but as the unit empties -- and a line
+  # from a child that has exited carries no unit field, so no unit-scoped
+  # read returns it (both 12-03 `Reached max turns` lines; mistakes #269).
+  # The next sentence nobody has a sentinel for must not hide the same way.
+  local last_line
+  last_line=$(grep -v '^[[:space:]]*$' "$capture" | tail -n 1 | cut -c1-300 || true)
+  echo "[autoloop] claude exited ${rc}; its last line: ${last_line:-<printed nothing>}"
   return "$rc"
 }
 
