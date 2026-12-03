@@ -387,6 +387,15 @@ class CgMem:
     #: Seconds since the unit entered `active` (systemd's clock), the base
     #: the stall is a share of. None when the manager did not say.
     uptime_s: float | None = None
+    #: `io.pressure` `some ... total=` -- microseconds at least one task of
+    #: THIS unit waited on IO. The host's figure (`HOSTIO`) is every tenant's
+    #: waiting on every kind of IO, a network mount included: measured
+    #: 2026-12-03 21:04Z, 35.7% of 120 s host-wide against 0.2% in the
+    #: stream's own cgroup -- the rest was one `cp` of a backup slot to the
+    #: NAS, waiting on the network with the NVMe 18% busy. `some`, not
+    #: `full`: a daemon whose flush thread waits while its receive loop runs
+    #: is waiting, and `full` would not count it.
+    io_some_us: int | None = None
 
 
 def _int_or_none(text: str | None) -> int | None:
@@ -404,6 +413,7 @@ def parse_cgmem(
     max_text: str | None,
     pressure_text: str | None = None,
     uptime_s: float | None = None,
+    io_pressure_text: str | None = None,
 ) -> CgMem:
     """Pure: the files' contents -> counters. `memory.stat` and
     `memory.events` are `name value` lines; `memory.peak` and `memory.max`
@@ -430,13 +440,19 @@ def parse_cgmem(
         sock_throttled=events.get("sock_throttled"),
         stall_full_us=_psi_full_total(pressure_text),
         uptime_s=uptime_s,
+        io_some_us=_psi_total(io_pressure_text, "some"),
     )
 
 
 def _psi_full_total(text: str | None) -> int | None:
+    return _psi_total(text, "full")
+
+
+def _psi_total(text: str | None, kind: str) -> int | None:
+    """`total=` (microseconds) of a pressure file's `some` or `full` line."""
     for line in (text or "").splitlines():
         parts = line.split()
-        if parts and parts[0] == "full":
+        if parts and parts[0] == kind:
             for kv in parts[1:]:
                 k, _, v = kv.partition("=")
                 if k == "total" and v.isdigit():
@@ -460,6 +476,7 @@ def read_cgmem(
         _read(d / "memory.max"),
         _read(d / "memory.pressure"),
         uptime_s,
+        _read(d / "io.pressure"),
     )
 
 
@@ -482,6 +499,18 @@ def _stall_words(stall_us: int | None, uptime_s: float | None) -> str:
     return out
 
 
+def _io_wait_words(io_us: int | None, uptime_s: float | None) -> str:
+    """The unit's own IO wait as seconds and, when the uptime is known, as a
+    share of it (the base is the one the memory stall prints). `?` when the
+    cgroup exposed no `io.pressure`; never a share over an unknown base."""
+    if io_us is None:
+        return "io wait ?"
+    out = f"io wait {io_us / 1e6:.1f}s"
+    if uptime_s is not None and uptime_s > 0:
+        out += f" ({100.0 * io_us / 1e6 / uptime_s:.2f}%)"
+    return out
+
+
 def judge_cgmem(c: CgMem) -> UnitHealth:
     """Render the ops rule: `oom_kill > 0` is the fault; `peak == cap` with
     `max > 0` is reclaim and is said so in words, because the number alone
@@ -500,7 +529,8 @@ def judge_cgmem(c: CgMem) -> UnitHealth:
         sock += " (reclaim clamped its sockets)"
     detail = (
         f"anon {_mib(c.anon)}, {shape}, oom_kill {c.oom_kill if c.oom_kill is not None else '?'}"
-        f", sock_throttled {sock}, {_stall_words(c.stall_full_us, c.uptime_s)}"
+        f", sock_throttled {sock}, {_io_wait_words(c.io_some_us, c.uptime_s)}"
+        f", {_stall_words(c.stall_full_us, c.uptime_s)}"
     )
     state = "OOM-KILLED" if c.oom_kill else "CGMEM"
     return UnitHealth(c.unit, state, detail)

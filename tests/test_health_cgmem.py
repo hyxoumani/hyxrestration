@@ -261,3 +261,48 @@ def test_a_running_oneshot_takes_its_base_from_the_main_process_start(
     )
     health.live_cgmem(["s.service"])
     assert seen["up"] == 60.0
+
+
+# --- the unit's OWN io wait (2026-12-03) ------------------------------------
+#
+# HOSTIO printed `PRESSURED: 24 of 24 judged hour(s)` while a `cp` of a backup
+# slot to the NAS waited on the network; the stream's own cgroup had waited
+# 0.22% of its run. Verbatim `io.pressure` of hyxlab-stream.service, 21:07Z.
+
+IO_PRESSURE = (
+    "some avg10=0.08 avg60=0.08 avg300=0.12 total=238647419\n"
+    "full avg10=0.08 avg60=0.08 avg300=0.11 total=231813134\n"
+)
+
+
+def test_the_units_own_io_wait_is_some_total_as_a_share_of_its_uptime() -> None:
+    c = health.parse_cgmem(
+        "hyxlab-stream.service", STAT, EVENTS, "1", "2", None, 107_640.0, IO_PRESSURE
+    )
+    assert c.io_some_us == 238_647_419  # `some`, not the `full` line's 231,813,134
+    assert ", io wait 238.6s (0.22%), memory stall ?" in health.judge_cgmem(c).detail
+
+
+def test_an_unread_io_pressure_is_a_question_mark_and_no_share_without_a_base() -> None:
+    none = health.parse_cgmem("u", STAT, EVENTS, "1", "2", None, 10.0)
+    assert none.io_some_us is None
+    assert ", io wait ?, " in health.judge_cgmem(none).detail
+    no_base = health.parse_cgmem("u", STAT, EVENTS, "1", "2", None, None, IO_PRESSURE)
+    assert ", io wait 238.6s, " in health.judge_cgmem(no_base).detail
+    garbled = health.parse_cgmem("u", STAT, EVENTS, "1", "2", None, 10.0, "some avg10=x\n")
+    assert garbled.io_some_us is None
+
+
+def test_the_io_wait_is_read_from_the_units_own_cgroup_file(tmp_path) -> None:
+    d = tmp_path / "app.slice" / "u.service"
+    d.mkdir(parents=True)
+    (d / "memory.stat").write_text(STAT)
+    (d / "memory.events").write_text(EVENTS)
+    (d / "memory.peak").write_text("1\n")
+    (d / "memory.max").write_text("2\n")
+    (d / "io.pressure").write_text(IO_PRESSURE)
+    c = health.read_cgmem("u.service", "/app.slice/u.service", root=tmp_path, uptime_s=1000.0)
+    assert c is not None and c.io_some_us == 238_647_419
+    (d / "io.pressure").unlink()
+    c = health.read_cgmem("u.service", "/app.slice/u.service", root=tmp_path, uptime_s=1000.0)
+    assert c is not None and c.io_some_us is None

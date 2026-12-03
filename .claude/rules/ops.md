@@ -1238,6 +1238,19 @@
   row before chasing a STREAMHOLD step or a SHADOWHOLD `BEYOND THE
   ARCHIVE`; `UNMEASURED` hours are not quiet hours, and a full suite run
   (~15 min) is itself a disk tenant the stream pays for.
+- HOSTIO's stall is every tenant's waiting on every kind of IO, a network
+  mount included, and it is not a reading of the NVMe: 2026-12-03 21:04Z
+  the host read 35.7% of 120 s stalled with the device 18% busy at 38 MB/s
+  and btrfs 2% of the clock in commits -- all of it one `cp` of a backup
+  slot to `/mnt/nas` waiting on the network (19-33% of the day for three
+  days, `PRESSURED` 24 of 24 hours), while the stream's own cgroup waited
+  0.2%. Since 2026-12-03 each unit's CGMEM line carries its OWN wait (`io
+  wait 238.9s (0.22%)`, `io.pressure` `some`, lifetime of the run): read
+  that before pricing a hold against HOSTIO, and name the waiting tenant
+  with `~/scratch/tmp/io_psi_tenants.py 120` (per-cgroup `io.pressure`)
+  and `io_tenants.py 90` (bytes by cgroup against `/proc/diskstats`).
+  A copy of one of our slots that is still running pins the old inode's
+  extents when the slot rotates; it is not ours to stop.
 - A stall on SOME connections with the median lag untouched (STREAMPING
   timeouts on many connections of both venues, STREAMLAG `stalled tail`,
   STREAMRX clean, `loop_lag` on time) is loss on the path, and since
