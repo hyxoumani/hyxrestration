@@ -510,7 +510,9 @@
   `autoloop.sh[<tee's pid>]` with no `_SYSTEMD_USER_UNIT` (mistakes #269).
   When a failed run ends without saying why, re-read the same seconds with
   no unit filter (`journalctl --utc --since ... -t <identifier>`) before
-  concluding it said nothing.
+  concluding it said nothing. The autoloop launcher now quotes claude's
+  last line from its own process on any unnamed non-zero exit; a new
+  launcher that pipes a child through `tee` owes the same line.
 - `claude -p` exits 1 for every refusal it cannot act on -- usage limit
   (2026-10-24) and an expired OAuth session (`Failed to authenticate: OAuth
   session expired and could not be refreshed`, 3 runs 11-04 14:15Z..11-05

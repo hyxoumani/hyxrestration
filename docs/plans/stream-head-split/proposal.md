@@ -358,16 +358,22 @@ writes.
 - `hyxlab.blockscan` and the backup on a split file (both read the file,
   not the catalog; expected unchanged). The rehearsal copies were not
   block-scanned: 500 GB of read on a host already at 18% IO stall.
-  **Scanned 2026-12-03 15:10-15:18Z** (branch ab880ef, stable venv, 6G
-  units, a reflink copy of `hyxstream.Thu.duckdb` the backup had verified
-  at 03:30Z; `~/scratch/tmp/split/scan.sh`, copy deleted): the by-hand
-  `--split` held the copy 1.52 s and wrote 18.6 MB, and `hyxlab.blockscan`
-  then read all 1,985,502 blocks in 436.1 s with **0 checksum
-  mismatches**. That covers the SPLIT only: `--roll` right after it is a
-  no-op (`rolled: nothing (every head is empty)`), so a file that has
-  taken flushes into its head and sealed one is still unscanned. The
-  scan's cost to the live stream: held seconds per period 32.2 -> 40.6,
-  worst flush 3.0 s.
+  **Scanned 2026-12-03 15:10-15:34Z, three states, 0 checksum mismatches
+  in each** (branch ab880ef, stable venv, 6G units, reflink copies of
+  `hyxstream.Thu.duckdb` -- which the 03:30Z backup had verified -- both
+  deleted; `~/scratch/tmp/split/scan.sh`, `scan2.sh`): (1) after the
+  by-hand `--split` (held 1.52 s, 18.6 MB written): 1,985,502 blocks in
+  436.1 s; (2) the OWNER-made layout -- split on request riding a real
+  flush, three flushes into the heads, a roll sealing `*_w20261203`,
+  three more flushes -- 1,985,520 blocks in 396.2 s; (3) the same file
+  after `--unsplit` (16.9 s, 816,200 rows moved back) and one more
+  flush: 1,985,520 blocks in 439.3 s. The rehearsal's own numbers
+  reproduced the 08:49Z/08:51Z ones (carrier 1.92 s against 1.88-2.00
+  unsplit; 1.10-1.18 s and 43-67 MB a flush once split; roll carrier
+  1.20 s; rows grew by exactly what eleven flushes carried; the
+  five-days-back window unchanged). Still unscanned: a file a WEEK into
+  its head. Each scan cost the live stream 32 -> 40-47 held seconds a
+  period, worst flush 3.0-3.9 s.
 - `--unsplit` at depth: the rehearsal moved 700k rows; a week of head is
   ~3.5B. The chunk size comes from a 55M-row `INSERT ... SELECT` (26-29 s,
   3.8 GB peak RSS in a 6G unit), not from a run of the tool at that size.
