@@ -49,6 +49,7 @@ from hyxlab.store import (
     lock_holder,
     reset_attach_waits,
 )
+from hyxlab.streamstore import newest_recv_ts
 
 ARCHIVE = "data/hyxlab.duckdb"
 STREAM = "data/hyxstream.duckdb"
@@ -1531,7 +1532,8 @@ def slice_walk_check(walks: list[tuple[str, float, dict, int]]) -> None:
 
 
 def _stream_checks(conn, hours: float, now: datetime) -> None:
-    age = conn.execute("SELECT epoch(? - max(recv_ts)) FROM stream_trades", [now]).fetchone()[0]
+    newest = newest_recv_ts(conn, "stream_trades")
+    age = None if newest is None else (now - newest).total_seconds()
     check(
         "stream fresh (trades < 5 min old)",
         age is not None and age < 300,

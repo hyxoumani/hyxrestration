@@ -51,7 +51,7 @@ from hyxlab.store import (
     held_attach,
     reset_attach_waits,
 )
-from hyxlab.streamstore import BookEvent
+from hyxlab.streamstore import BookEvent, newest_recv_ts
 
 # `ARCHIVE_POOL` is re-exported: `bookreplay.copy_out`'s note names it here.
 from simulator.archivepool import ARCHIVE_POOL as ARCHIVE_POOL
@@ -1081,12 +1081,12 @@ def main() -> None:
         # from the table's statistics (measured 2026-10-16 over 1.23e9 rows:
         # 0.085s, EXPLAIN ANALYZE total 0.0000s); the same aggregate under
         # `WHERE venue='kalshi'` loses the fold and scans the column, 2.96s,
-        # 35x more and all of it a hold on streamd's file
-        # (`tests/test_hyxlab_queuescore.py` pins the form).
-        since = conn.execute(
-            "SELECT max(recv_ts) - INTERVAL 1 HOUR * CAST(? AS INTEGER) FROM book_events",
-            [int(args.hours)],
-        ).fetchone()[0]
+        # 35x more and all of it a hold on streamd's file. Asked through
+        # `newest_recv_ts`, which keeps the fold on a head-split file too
+        # (bare through that file's view it is a 75 s scan;
+        # `tests/test_hyxlab_queuescore.py` pins the call).
+        newest = newest_recv_ts(conn, "book_events")
+        since = None if newest is None else newest - timedelta(hours=int(args.hours))
         series = [s.strip() for s in args.series.split(",") if s.strip()] if args.series else None
         markets = select_markets(conn, since, args.markets, series)
         print(

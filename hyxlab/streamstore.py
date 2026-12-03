@@ -73,6 +73,7 @@ import contextlib
 import csv
 import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -309,6 +310,72 @@ _COLS = {
 
 #: Every table the archive holds, in the order `counts()` reports them.
 TABLES = tuple(_COLS)
+
+#: The three tables a head split divides (`docs/plans/stream-head-split/`):
+#: on a split file each NAME is a `UNION ALL` view over `<name>_base`, the
+#: sealed `<name>_w<YYYYMMDD>` tables and `<name>_head`.
+SPLIT_TABLES = ("book_events", "stream_ticker", "stream_trades")
+_PART_SUFFIX = re.compile(r"_(base|w\d{8}|head)$")
+
+
+def table_parts(conn: duckdb.DuckDBPyConnection, table: str) -> list[str]:
+    """The base tables that hold `table`'s rows, OLDEST first.
+
+    `[table]` on a file that is not split (and for every table a split
+    never divides); `<table>_base`, the sealed weeks in date order, then
+    `<table>_head` on one that is. Read from the catalog, so a reader
+    needs no flag to know which file it was handed -- a backup slot taken
+    before a migration and the live file after it answer alike."""
+    # One row, `fetchone`: the shadow's seed poll runs under a guard that
+    # refuses `fetchall` on its connection, and a catalog read has no
+    # business being the exception to it.
+    names = (
+        conn.execute(
+            "SELECT list(table_name) FROM duckdb_tables() WHERE starts_with(table_name, ?)",
+            [table],
+        ).fetchone()[0]
+        or []
+    )
+    if table in names:
+        return [table]
+    parts = [n for n in names if _PART_SUFFIX.fullmatch(n[len(table) :])]
+    rank = {"base": 0, "head": 2}
+    return sorted(parts, key=lambda n: (rank.get(n.rsplit("_", 1)[1], 1), n))
+
+
+def newest_recv_ts(conn: duckdb.DuckDBPyConnection, table: str) -> datetime | None:
+    """`max(recv_ts)` of `table`, exact, on either layout.
+
+    Bare `SELECT max(recv_ts) FROM t` is folded from statistics on a
+    table and is a FULL SCAN through a `UNION ALL` view: measured
+    2026-12-03 on a split copy of the 19.6B-row archive, 75-79 s against
+    1.1 s (and `count(*)` 52-55 s against 0.29 s), every second of it a
+    hold on the daemon's file. So on a split file ask the tables: the
+    newest part that has any row gives a lower bound (the head, 0.001 s),
+    and one read through the view ABOVE that bound makes it exact --
+    DuckDB drops every part whose table-level maximum is under the bound
+    without loading its row groups (0.003 s over 54 parts). The second
+    step is not decoration: a spill drained after a roll puts OLD rows in
+    a fresh head while the sealed table before it holds newer ones."""
+    parts = table_parts(conn, table)
+    if parts == [table]:
+        return conn.execute(f"SELECT max(recv_ts) FROM {table}").fetchone()[0]
+    for part in reversed(parts):
+        bound = conn.execute(f"SELECT max(recv_ts) FROM {part}").fetchone()[0]
+        if bound is not None:
+            return conn.execute(
+                f"SELECT max(recv_ts) FROM {table} WHERE recv_ts >= ?", [bound]
+            ).fetchone()[0]
+    return None
+
+
+def row_count(conn: duckdb.DuckDBPyConnection, table: str) -> int:
+    """`count(*)` of `table`, as the sum over its parts (see
+    `newest_recv_ts` for why never through the view)."""
+    return sum(
+        conn.execute(f"SELECT count(*) FROM {part}").fetchone()[0]
+        for part in table_parts(conn, table)
+    )
 
 
 def _naive_utc(dt: datetime | None) -> datetime | None:
@@ -1679,7 +1746,7 @@ class StreamStore:
         # answer must not change, only its price.
         bounded = f"SELECT max(recv_ts) FROM {table} WHERE venue = ? AND recv_ts > ?"
         with duck_connect(str(self.path)) as conn:
-            top = conn.execute(f"SELECT max(recv_ts) FROM {table}").fetchone()[0]
+            top = newest_recv_ts(conn, table)
             if top is None:
                 return None
             for hours in LAST_RECV_LOOKBACKS_H:
@@ -1745,16 +1812,15 @@ class StreamStore:
         (nothing was being covered yet)."""
         now = now or datetime.now(UTC)
         with duck_connect(str(self.path)) as conn:
-            last = conn.execute(
-                "SELECT max(ts) FROM (SELECT max(recv_ts) AS ts FROM book_events"
-                " UNION ALL SELECT max(recv_ts) FROM stream_trades"
-                " UNION ALL SELECT max(recv_ts) FROM stream_ticker"
-                " UNION ALL SELECT max(recv_ts) FROM stream_lifecycle)"
-            ).fetchone()[0]
+            tops = [
+                newest_recv_ts(conn, t)
+                for t in ("book_events", "stream_trades", "stream_ticker", "stream_lifecycle")
+            ]
+        last = max((t for t in tops if t is not None), default=None)
         if last is None:
             return
         self.append_gap("*", "*", last, now, "daemon_start")
 
     def counts(self) -> dict[str, int]:
         with duck_connect(str(self.path), read_only=True) as conn:
-            return {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in TABLES}
+            return {t: row_count(conn, t) for t in TABLES}

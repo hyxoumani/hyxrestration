@@ -54,6 +54,7 @@ from pathlib import Path
 
 from hyxlab.memcap import rss_anon_mb
 from hyxlab.store import attach_wait_block, attach_wait_line, held_attach, reset_attach_waits
+from hyxlab.streamstore import newest_recv_ts
 from simulator.bookreplay import scratch_rows
 from simulator.queuescore import (
     archive_pool,
@@ -276,14 +277,14 @@ def main() -> None:
     # measured and published (#91, #102). The selector is
     # `queuescore.select_markets`, not a copy: this module carried the SAME
     # unbounded correlated EXISTS that killed the weather bracket (#124),
-    # one file over from the fix. The window aggregate stays bare on purpose
-    # (statistics-folded; a venue bound makes it a 1.2e9-row scan).
+    # one file over from the fix. The window aggregate stays unbounded on
+    # purpose (statistics-folded; a venue bound makes it a 1.2e9-row scan)
+    # and goes through `newest_recv_ts`, which keeps the fold on a
+    # head-split file.
     with held_attach(args.stream_db) as conn:
         archive_pool(conn, args.stream_db)
-        since = conn.execute(
-            "SELECT max(recv_ts) - INTERVAL 1 HOUR * CAST(? AS INTEGER) FROM book_events",
-            [int(args.hours)],
-        ).fetchone()[0]
+        newest = newest_recv_ts(conn, "book_events")
+        since = None if newest is None else newest - timedelta(hours=int(args.hours))
         markets = select_markets(conn, since, args.markets, series)
         print(
             f"[prioritycheck] window since {since}, {len(markets)} markets"

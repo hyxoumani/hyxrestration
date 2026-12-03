@@ -52,7 +52,7 @@ from hyxlab.store import (
     reset_attach_waits,
     spill_cap,
 )
-from hyxlab.streamstore import BookEvent
+from hyxlab.streamstore import BookEvent, newest_recv_ts
 from hyxlab.watchlist import DEFAULT_WATCHLIST, load_watchlist
 from simulator.bookreplay import (
     BOOK_GAPS,
@@ -771,7 +771,7 @@ class ShadowRunner:
                 # replayer rightly refuses). Replay the archive since the
                 # last coverage break into the replayer WITHOUT stepping
                 # the sim — state derivation, not decision-making.
-                self.cursor = conn.execute("SELECT max(recv_ts) FROM book_events").fetchone()[0]
+                self.cursor = newest_recv_ts(conn, "book_events")
                 self.gap_cursor = self.cursor
                 try:
                     self._seed(conn)

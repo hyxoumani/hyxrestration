@@ -1173,19 +1173,23 @@ def test_the_window_aggregate_stays_unbounded():
     column -- 2.96s, 35x more, every second of it a hold on the file
     `collector.streamd` owns. "Bound every read" is the rule for a
     correlated scan; for a statistics-folded aggregate it is the regression.
+
+    Since 2026-12-03 the read goes through `streamstore.newest_recv_ts`,
+    the one place that keeps the fold on a head-split file as well (bare
+    through that file's view the same statement measured 75-79 s), so the
+    pin is on the call and on the absence of a hand-written aggregate.
     """
     import re
     from pathlib import Path
 
-    src = (Path(__file__).resolve().parent.parent / "simulator/queuescore.py").read_text()
-    body = src.split("def main(", 1)[1]
-    aggs = re.findall(r'"SELECT max\(recv_ts\)[^"]*"', body)
-    assert aggs == [
-        '"SELECT max(recv_ts) - INTERVAL 1 HOUR * CAST(? AS INTEGER) FROM book_events"'
-    ], (
-        "the window aggregate is folded from statistics only while it is bare;"
-        f" a WHERE there is a 1.2e9-row column scan under the daemon's lock: {aggs}"
-    )
+    for module in ("simulator/queuescore.py", "simulator/prioritycheck.py"):
+        src = (Path(__file__).resolve().parent.parent / module).read_text()
+        body = src.split("def main(", 1)[1]
+        assert re.findall(r"max\(recv_ts\)[^\n]*FROM book_events", body) == [], (
+            f"{module}: a hand-written window aggregate is a full scan through a split"
+            " file's view, and under a WHERE it is a column scan on any file"
+        )
+        assert body.count('newest_recv_ts(conn, "book_events")') == 1, module
 
 
 def test_streamed_rows_survive_a_query_on_the_same_connection(tmp_path):
