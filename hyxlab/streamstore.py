@@ -369,6 +369,31 @@ def newest_recv_ts(conn: duckdb.DuckDBPyConnection, table: str) -> datetime | No
     return None
 
 
+def insert_target(conn: duckdb.DuckDBPyConnection, table: str) -> str:
+    """The table a flush INSERTs `table`'s rows into: the table itself, or
+    `<table>_head` on a head-split file.
+
+    Read from the catalog on every load rather than remembered at boot: the
+    name is a VIEW on a split file, an `INSERT` into it raises
+    (`CatalogException: book_events is not an table`, measured 2026-12-03)
+    and a daemon that cached "unsplit" would fail every flush from the
+    migration on, its buffer dying at the cgroup cap. Asked each time, the
+    same process keeps flushing across a migration with no restart. A split
+    file with no head is refused: the last part would then be a SEALED
+    table, and a row written there is one no reader's pruning expects."""
+    if table not in SPLIT_TABLES:
+        return table
+    parts = table_parts(conn, table)
+    if parts == [table]:
+        return table
+    if not parts or parts[-1] != f"{table}_head":
+        raise RuntimeError(
+            f"{table}: the archive is split but has no {table}_head to write into"
+            f" (parts: {parts or 'none'}); refusing to write a sealed table"
+        )
+    return parts[-1]
+
+
 def row_count(conn: duckdb.DuckDBPyConnection, table: str) -> int:
     """`count(*)` of `table`, as the sum over its parts (see
     `newest_recv_ts` for why never through the view)."""
@@ -619,8 +644,9 @@ def _load_staged(conn: duckdb.DuckDBPyConnection, staged: _Staged) -> None:
         return
     cols = _COLS[staged.table]
     names = ", ".join(n for n, _ in cols)
+    target = insert_target(conn, staged.table)
     conn.execute(
-        f"INSERT INTO {staged.table} ({names}) SELECT {names} FROM read_csv(?, header=false,"
+        f"INSERT INTO {target} ({names}) SELECT {names} FROM read_csv(?, header=false,"
         " columns=?, auto_detect=false, quote='\"', escape='\"', nullstr='',"
         " allow_quoted_nulls=false)",
         [staged.path, dict(cols)],
