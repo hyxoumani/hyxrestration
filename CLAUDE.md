@@ -73,6 +73,10 @@ SYSTEMD_UNIT_PATH=$PWD/scripts/systemd:/etc/systemd/user:/usr/lib/systemd/user \
 # second is one host bucket closing, not one tenant pushing the other over.
 .venv/bin/python -m collector.health --kalshi429-pairs 4
 
+# Whose waiting the digest's HOSTIO row is: each cgroup's own io.pressure over
+# one window (`--bytes`: bytes moved by cgroup against the device total).
+.venv/bin/python scripts/io_tenants.py 120
+
 # Turns this headless run has spent against the launcher's --max-turns
 # (counted from its own transcript; mistakes #269). Read with `date +%s`.
 .venv/bin/python scripts/autoloop_turns.py

@@ -1247,8 +1247,9 @@
   0.2%. Since 2026-12-03 each unit's CGMEM line carries its OWN wait (`io
   wait 238.9s (0.22%)`, `io.pressure` `some`, lifetime of the run): read
   that before pricing a hold against HOSTIO, and name the waiting tenant
-  with `~/scratch/tmp/io_psi_tenants.py 120` (per-cgroup `io.pressure`)
-  and `io_tenants.py 90` (bytes by cgroup against `/proc/diskstats`).
+  with `.venv/bin/python scripts/io_tenants.py 120` (per-cgroup
+  `io.pressure`) and `... 90 --bytes` (bytes by cgroup against
+  `/proc/diskstats`).
   A copy of one of our slots that is still running pins the old inode's
   extents when the slot rotates; it is not ours to stop.
 - A stall on SOME connections with the median lag untouched (STREAMPING
