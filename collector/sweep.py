@@ -999,7 +999,12 @@ def run_sweep(
         # would re-walk the archive. Explicit series only.
         raise ValueError("--refetch-from requires --series (targeted repair only)")
     sess = session or requests.Session()
-    series = kalshi.get_series_list(sess)  # HTTP outside the lock
+    pause = OutagePause([urlparse(kalshi.BASE).hostname or ""], tag="sweep")
+    # HTTP outside the lock -- and through the pause as a REQUIRED call: the
+    # whole series list is one request with no ladder under it, and a run
+    # that loses it has no targets (mistakes #267, measured on the poly
+    # sweep's enumeration).
+    series = pause.run_required(lambda: kalshi.get_series_list(sess), "series enumeration")
     with writer_burst(db) as store:
         all_series = refresh_series(store, sess, series=series)
         prior_run = _prior_run(store)
@@ -1058,7 +1063,6 @@ def run_sweep(
         "aborted": False,
     }
     t0 = time.monotonic()
-    pause = OutagePause([urlparse(kalshi.BASE).hostname or ""], tag="sweep")
     consec_errors = 0
     consec_since = 0.0  # _pace_clock() at the first error of the current run
     consec_lock_skips = 0

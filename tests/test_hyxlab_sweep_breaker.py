@@ -178,4 +178,10 @@ def test_an_outage_mid_run_costs_one_wait_not_every_series_behind_it(monkeypatch
 def test_a_run_that_met_no_outage_says_so_on_its_done_line(monkeypatch):
     _wire(monkeypatch, lambda db, ticker, days, sess, max_markets: (1, 0, False))
     totals = sweep_mod.run_sweep("unused.duckdb", 2, ["Test"])
-    assert totals["net_pauses"] == {"n": 0, "healed": 0, "recovered": 0, "waited_s": 0.0}
+    assert totals["net_pauses"] == {
+        "n": 0,
+        "healed": 0,
+        "recovered": 0,
+        "waited_s": 0.0,
+        "transport_retries": 0,
+    }

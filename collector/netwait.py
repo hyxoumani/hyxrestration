@@ -79,6 +79,14 @@ def _reachable(host: str, timeout_s: float = 5.0) -> bool:
 TRANSPORT_ERRORS = (requests.ConnectionError, requests.Timeout)
 
 
+#: `OutagePause.run_required`: pauses one required call may ride out (each
+#: must HEAL to earn the next), and the backoffs it spends on a transport
+#: error the venue's own. The 12-03 carrier loss was one pause; the count is
+#: a bound on a flapping link, not a measurement.
+REQUIRED_PAUSES = 3
+REQUIRED_BACKOFF_S: tuple[float, ...] = (5.0, 15.0)
+
+
 class OutagePause:
     """Mid-run twin of the boot gate: stop walking while the venue is gone.
 
@@ -112,45 +120,112 @@ class OutagePause:
         every_s: float = 10.0,
         reachable: Callable[[str], bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
-        sleep: Callable[[float], None] = time.sleep,
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
         self.hosts, self.tag = list(hosts), tag
         self.per_pause_s, self.total_s, self.every_s = per_pause_s, total_s, every_s
         # Resolved per probe, so the test suite's autouse stub (conftest) holds.
         self._reachable = reachable or (lambda h: _reachable(h))
-        self._clock, self._sleep = clock, sleep
+        # Resolved per sleep for the same reason: as a default ARGUMENT it was
+        # bound at import, and the sweep test that stubs `netwait.time.sleep`
+        # slept 20 real seconds past its own stub for three weeks.
+        self._clock, self._sleep = clock, sleep or (lambda s: time.sleep(s))
         self.n = 0  # pauses entered (a host was unreachable)
         self.healed = 0  # pauses that ended with every host back
         self.recovered = 0  # retries that then succeeded
         self.waited_s = 0.0
+        self.transport_retries = 0  # run_required: venue reachable, retried anyway
 
     def run(self, call: Callable[[], T], what: str = "") -> T:
         try:
             return call()
         except TRANSPORT_ERRORS as exc:
-            if not self._pause(exc, what):
+            if self._pause(exc, what) != "healed":
                 raise
         out = call()
         self.recovered += 1
         return out
 
-    def _pause(self, exc: BaseException, what: str) -> bool:
-        """True when an outage was witnessed and every host came back."""
-        down = [h for h in self.hosts if not self._reachable(h)]
+    def run_required(
+        self, call: Callable[[], T], what: str = "", hosts: list[str] | None = None
+    ) -> T:
+        """`run` for a call the run cannot proceed WITHOUT: an enumeration.
+
+        WHY (2026-12-03, mistakes #267). `run` is shaped for a loop: a unit
+        that fails is counted, the loop takes the next one, a breaker ends a
+        venue gone for the day -- so one pause is capped at `per_pause_s` and
+        the retry is once. Both sweeps' ENUMERATION sat outside it ("Gamma is
+        enumeration only"), and it has no next unit: at 04:18:44Z the wired
+        link lost carrier for 25 min 12 s, 3 min 45 s into the poly sweep's
+        keyset walk, and one `ReadTimeout` on one page ended the day's run
+        (the timer stamp says the slot was taken; nothing reruns it). The
+        kalshi sweep's whole series list is ONE unretried request.
+
+        So here a pause may spend the whole remaining RUN budget (the 25-min
+        outage is past `per_pause_s`; giving up early buys nothing when there
+        is no next unit), a call is retried after every pause that heals, at
+        most `REQUIRED_PAUSES` times (a link that returns and drops again),
+        and a transport error with the venue REACHABLE -- its own hiccup,
+        which `run` hands to the loop's error count -- is retried on
+        `REQUIRED_BACKOFF_S`. Bounded by count on both arms, so a probe that
+        flaps cannot spin. `hosts` names what THIS call talks to when it is
+        not the loop's hosts. An answer from the venue (`HTTPError`) is still
+        not ours to retry.
+        """
+        pauses = hiccups = 0
+        while True:
+            try:
+                out = call()
+            except TRANSPORT_ERRORS as exc:
+                if pauses >= REQUIRED_PAUSES:
+                    raise
+                state = self._pause(exc, what, hosts=hosts, whole_budget=True)
+                if state == "healed":
+                    pauses += 1
+                    continue
+                if state == "down" or hiccups >= len(REQUIRED_BACKOFF_S):
+                    raise
+                backoff_s = REQUIRED_BACKOFF_S[hiccups]
+                hiccups += 1
+                self.transport_retries += 1
+                print(
+                    f"[{self.tag}] {type(exc).__name__} at {what} with the venue reachable;"
+                    f" retry {hiccups} of {len(REQUIRED_BACKOFF_S)} in {backoff_s:.0f}s",
+                    flush=True,
+                )
+                self._sleep(backoff_s)
+                continue
+            if pauses:
+                self.recovered += 1
+            return out
+
+    def _pause(
+        self,
+        exc: BaseException,
+        what: str,
+        hosts: list[str] | None = None,
+        whole_budget: bool = False,
+    ) -> str:
+        """`"healed"`: an outage was witnessed and every host came back.
+        `"down"`: witnessed, and still down when the wait ended (or no budget
+        was left to wait with). `"up"`: every host answered the probe -- not
+        an outage, no wait."""
+        down = [h for h in (self.hosts if hosts is None else hosts) if not self._reachable(h)]
         if not down:
-            return False
+            return "up"
         left = self.total_s - self.waited_s
         if left < self.every_s:
-            return False
+            return "down"
+        budget_s = left if whole_budget else min(self.per_pause_s, left)
         self.n += 1
         print(
             f"[{self.tag}] OUTAGE PAUSE {self.n}: {type(exc).__name__} at {what},"
-            f" unreachable {down}; waiting up to {min(self.per_pause_s, left):.0f}s",
+            f" unreachable {down}; waiting up to {budget_s:.0f}s",
             flush=True,
         )
         pending, waited = wait_for(
             down,
-            min(self.per_pause_s, left),
+            budget_s,
             self.every_s,
             self._reachable,
             self._clock,
@@ -163,14 +238,15 @@ class OutagePause:
                 f" still unreachable {pending}; {what} fails as before",
                 flush=True,
             )
-            return False
+            return "down"
         self.healed += 1
         print(
             f"[{self.tag}] OUTAGE PAUSE {self.n} over after {waited:.0f}s"
-            f" ({self.waited_s:.0f}s of {self.total_s:.0f}s run budget); retrying {what} once",
+            f" ({self.waited_s:.0f}s of {self.total_s:.0f}s run budget); retrying {what}"
+            + ("" if whole_budget else " once"),
             flush=True,
         )
-        return True
+        return "healed"
 
     def block(self) -> dict:
         """The done-line reading. All zeros is a run that met no outage."""
@@ -179,6 +255,10 @@ class OutagePause:
             "healed": self.healed,
             "recovered": self.recovered,
             "waited_s": round(self.waited_s, 1),
+            # `run_required` only: retries of a transport error the venue's
+            # own (hosts reachable). Never part of `recovered`, which counts
+            # outages that healed.
+            "transport_retries": self.transport_retries,
         }
 
 
