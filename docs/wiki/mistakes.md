@@ -5694,8 +5694,9 @@ Format: what happened → root cause → error type → prevention tier
     12Z have the same shape: 03:34Z 12.9 s (the backup reading every block
     of its copy), 08:50Z/08:55Z 8.7/13.7 s (the previous pass's head-split
     rehearsals on reflink copies, written up as "no daemon touched"),
-    10:34Z 16.0 s (the poly sweep's 94 s write burst -- on a different
-    FILE). Nothing is lost: the rows wait in the daemon's buffer and the
+    10:34Z 16.0 s (unplaced: the poly sweep held `writer.lock`
+    from 10:33:58Z for a burst under its 60 s print floor, and the
+    sibling's recompress job had ended 10:31:42Z). Nothing is lost: the rows wait in the daemon's buffer and the
     shadow's poll waits one flush. **What was separated, with a probe**
     (1 MiB overwritten in place + `fsync` every 0.25 s on the same
     filesystem; baseline p50 8-9 ms, worst 0.145 s over 130 s;
@@ -5711,7 +5712,20 @@ Format: what happened → root cause → error type → prevention tier
     3.0, 6.4, 3.0 s in the three periods. So the copy and its deletion are
     a few seconds on one flush, and QA's twenty are its RUN -- two hours
     of CPU in eleven minutes over a scan its 12G cap keeps re-reading from
-    the device -- not separated further. **Levers.** IO priority is not
+    the device -- not separated further. **And the first write-up of this
+    entry stopped one pairing short** (corrected the same run, before
+    anything was built on it): placed against the sweeps' own `long
+    flush:` lines, the two longest QA-window flushes of the week (12-01
+    25.8 s, 12-03 22.6 s) each ALSO overlap a poly-sweep write burst on
+    `hyxlab.duckdb` of 141.6 s and 94.2 s -- the two longest of its 14
+    since 11-24 -- and 11-27's 24.1 s and 30.2 s flushes overlap two more
+    with no QA running. A burst alone is not it (11-25 08:21Z/08:24Z, 65
+    and 73 s on a quiet morning: the stream's worst flush 1.9 -> 3.4 s);
+    whether QA slows both writers or the two together make the twenty
+    seconds is not separable from the journal. The x1.3-2.3 inside QA's
+    window stands on its own: five of the eight days have no long burst
+    there. The digest row prints both overlaps and claims neither as the
+    cause. **Levers.** IO priority is not
     available to a user unit on this box: the user manager is delegated
     `cpu memory pids` (no `io`), and the NVMe scheduler is `[none]`, so
     neither `IOWeight` nor an idle IO class does anything -- delegating
@@ -5723,13 +5737,20 @@ Format: what happened → root cause → error type → prevention tier
     run of ours no longer than an hour, from systemd's own `Consumed ...
     wall clock time` lines (first reading `2 of them overlap ...
     (hyxlab-qa.service 12-03 10:00Z-10:11Z x2 ...); 1 overlap(s) none --
-    chase those`); 3 tests, 13 mutants killed, two only after boundary
-    cases were added. **Rule: "it reads a copy" answers who holds the
+    chase those`), and which overlap a sweep's long write burst (`1 of
+    them overlap a sweep's long write burst on the same device ([poly]
+    94 s ending 12-03 10:09:02Z: not sufficient alone, #270)`); 4 tests,
+    21 of 22 mutants killed -- three only after boundary cases were
+    added, the survivor equivalent (the order of two alternatives that
+    cannot both match). **Rule: "it reads a copy" answers who holds the
     LOCK, never who shares the DEVICE -- when a batch reader is moved off
     a daemon's file, bin the daemon's own per-period series by the
     reader's clock time across a week of runs before writing that the
     reader costs it nothing. And a reflink copy is free in bytes, not in
-    time: a rehearsal that makes six of them has stalled six flushes.**
+    time: a rehearsal that makes six of them has stalled six flushes. And
+    when one interval explains a victim's worst moments, pair the same
+    moments against every OTHER writer's own long-hold lines before
+    naming it: the second overlap was one grep away.**
 
 269. **2026-12-03 03:53:55Z and 09:26:28Z -- two autoloop runs in a row
     were ended between a tool call and its result, and the digest filed

@@ -1079,7 +1079,10 @@
   #270). Nothing is lost; no lever is available to a user unit here (`io`
   is not delegated to the user manager, the NVMe scheduler is `none`).
   Read the STREAMHOLD row's `N of them overlap a batch run of ours (...)`
-  and chase only `overlap(s) none`. A rehearsal on reflink copies of the
+  and `K of them overlap a sweep's long write burst on the same device`
+  (the two longest QA-window flushes also sat under 94-142 s poly bursts;
+  a burst alone moves the worst flush 1.9 -> 3.4 s) and chase only
+  `overlap(s) none`. A rehearsal on reflink copies of the
   stream archive is not "no daemon touched" either: each clone is
   0.5-2.4 s and each delete 0-7 s of filesystem-wide fsync stall (up to
   6.4 s on one stream flush) -- reuse ONE copy per rehearsal, and never
