@@ -105,6 +105,7 @@ import re
 import subprocess
 import sys
 import time as _time
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1954,6 +1955,22 @@ SHADOWHOLD_SIZE_EXTRAPOLATE_H = 24.0
 #: x0.93, x0.94, x0.96, x1.09, x1.12 on one day (the hold swings ~10% with the
 #: hour), so anything tighter would fire on the time of day.
 SHADOWHOLD_BEYOND_RATIO = 1.25
+#: The second source for the file's size. The slots are a rotation the disk
+#: decides the depth of: on 2026-12-03 four were on disk (Mon 11-30..Thu), the
+#: 7-day window's first span had no slot within reach, and the row printed
+#: `archive size ... unread` on the very reading that crossed into `CLIMB`. The
+#: backup prints each slot's size as it publishes it, every night, and that
+#: line outlives the slot.
+SHADOWHOLD_BACKUP_JOURNAL_UNIT = "hyxlab-backup.service"
+#: Read this much past the hold window: the point that brackets the window's
+#: first span from below is the night BEFORE it.
+SHADOWHOLD_BACKUP_JOURNAL_PAD_H = 48
+#: A journal point this close to a `stat` point is the same night's copy (slot
+#: mtime 03:30:34Z against line time minus `total` 03:30:32Z on 12-03). It is
+#: dropped, not merged: two points seconds apart whose sizes differ by the
+#: line's MB rounding are a slope of GB per hour to extrapolate along.
+SHADOWHOLD_SAME_COPY_H = 2.0
+_BACKUP_SIZE_RE = re.compile(r"\[backup\] (\S+) -> \S+ \((\d+) MB, hold [\d.]+s, total ([\d.]+)s")
 
 
 @dataclass(frozen=True)
@@ -1962,6 +1979,9 @@ class ArchiveGrowth:
 
     then_b: float
     now_b: float
+    #: True when the slots on disk could not size both spans and the backup's
+    #: journal lines did: the same number from a second source, said as such.
+    journal: bool = False
 
     @property
     def ratio(self) -> float:
@@ -2042,6 +2062,77 @@ def read_archive_sizes(
             continue
         points.append((at or datetime.fromtimestamp(st.st_mtime, UTC), st.st_size))
     return points
+
+
+def parse_backup_sizes(
+    lines: list[str] | str, db: str | Path = SHADOWHOLD_LIVE_DB
+) -> list[tuple[datetime, int]]:
+    """Pure: the backup unit's `[backup] <db> -> <slot> (N MB, hold .., total
+    T s` lines -> (instant, bytes) for `db`. The line is printed when the run
+    has finished with the file (the block scan included), so the copy's instant
+    is the line's time minus `total`. A `NOT PUBLISHED` or `missing` line names
+    no size and yields nothing."""
+    if isinstance(lines, str):
+        lines = lines.splitlines()
+    name = Path(db).name
+    out: list[tuple[datetime, int]] = []
+    for line in lines:
+        ts = _short_iso_ts(line)
+        m = _BACKUP_SIZE_RE.search(line)
+        if ts is None or m is None or Path(m.group(1)).name != name:
+            continue
+        out.append((ts - timedelta(seconds=float(m.group(3))), int(m.group(2)) * 10**6))
+    return out
+
+
+def merge_size_points(
+    stat_points: list[tuple[datetime, int]],
+    journal_points: list[tuple[datetime, int]],
+    same_copy_h: float = SHADOWHOLD_SAME_COPY_H,
+) -> list[tuple[datetime, int]]:
+    """Pure: every `stat` point, plus each journal point no `stat` point lies
+    within `same_copy_h` of -- a slot still on disk is read from the disk."""
+    keep = [
+        (at, size)
+        for at, size in journal_points
+        if all(abs((at - s_at).total_seconds()) > same_copy_h * 3600 for s_at, _ in stat_points)
+    ]
+    return [*stat_points, *keep]
+
+
+def read_backup_sizes(
+    hours: int, db: str | Path = SHADOWHOLD_LIVE_DB
+) -> list[tuple[datetime, int]]:
+    """One journal read of the backup unit; empty when it failed or held no
+    size line (the caller then prints the size as unread, as before)."""
+    text = _journal_hourly(
+        [
+            "-u",
+            SHADOWHOLD_BACKUP_JOURNAL_UNIT,
+            "--utc",
+            "--grep=\\[backup\\] .* MB, hold",
+            "-o",
+            "short-iso",
+        ],
+        hours,
+    )
+    return [] if text is None else parse_backup_sizes(text, db)
+
+
+def sized_growth(
+    stat_points: list[tuple[datetime, int]],
+    oldest: HoldReading | None,
+    recent: HoldReading,
+    journal_points: Callable[[], list[tuple[datetime, int]]],
+) -> ArchiveGrowth | None:
+    """The spans sized from the disk when the slots reach both; else from the
+    slots plus the backup's journal lines, flagged. `journal_points` is called
+    only in the second case -- the digest pays that read only when it needs it."""
+    growth = archive_growth(stat_points, oldest, recent)
+    if growth is not None or oldest is None:
+        return growth
+    merged = archive_growth(merge_size_points(stat_points, journal_points()), oldest, recent)
+    return None if merged is None else replace(merged, journal=True)
 
 
 # --- ARCHBURN: how much of the disk's burn is our own archives (2026-11-22) --
@@ -2603,7 +2694,12 @@ def read_shadow_hold(
     hold = parse_shadow_hold(shadow, stream, now)
     if hold is None:
         return None
-    growth = archive_growth(read_archive_sizes(now), hold.oldest, hold.recent)
+    growth = sized_growth(
+        read_archive_sizes(now),
+        hold.oldest,
+        hold.recent,
+        lambda: read_backup_sizes(hours + SHADOWHOLD_BACKUP_JOURNAL_PAD_H),
+    )
     return replace(hold, archive=growth)
 
 
@@ -2661,6 +2757,11 @@ def shadow_hold_line(
                 f"; {verdict}: file {g.then_b / 1e9:.0f} -> {g.now_b / 1e9:.0f} GB x{g.ratio:.2f}, "
                 f"hold per GB x{beyond:.2f}"
             )
+            if g.journal:
+                trend += (
+                    " (sized from the backup's journal lines: the slots on disk do not"
+                    " reach both spans)"
+                )
     total = hold.collisions_shadow + hold.collisions_other
     coll = (
         f"stream flush FAILED {collision_hours}h: {total} "

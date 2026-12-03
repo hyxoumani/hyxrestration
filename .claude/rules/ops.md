@@ -915,7 +915,10 @@
   `CLIMB` at x1.25, flush collisions by holder; since 2026-11-16 `tracks
   the archive: file A -> B GB xR, hold per GB xS` from `stat` of the live
   file and the backup slots -- chase only `BEYOND THE ARCHIVE`, hold per
-  GB up x1.25; mistakes #202); the levers are the poll period (amortises the
+  GB up x1.25; mistakes #202; since 2026-12-03 a span no slot on disk reaches is
+  sized from the backup's nightly `[backup] ... (N MB` journal line, the row
+  says `sized from the backup's journal lines`, and `unread` means that
+  journal is gone too); the levers are the poll period (amortises the
   constant) and the archive layout, neither taken yet. Since 2026-11-15
   the ratio is taken WITHOUT a single 300 s line that carried 10% or more
   of the span's held seconds, and the line names it (`one line carried

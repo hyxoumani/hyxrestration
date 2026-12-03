@@ -287,3 +287,171 @@ def test_the_slot_directory_falls_back_to_the_backup_units_own_setting(monkeypat
     health.read_archive_sizes(NOW, "data/absent-for-test.duckdb")
     want = re.search(r"^Environment=HYXLAB_BACKUP_DIR=(\S+)", text, re.M).group(1)
     assert seen == [want]
+
+
+# --- the backup's journal lines as the second source for the file's size ----
+#
+# Real lines of 2026-11-26..12-03 (both shapes: the block-scan clause dates
+# from 12-01), and the slots that were on disk on 12-03: Mon..Thu only.
+
+BACKUP_LINES = [
+    "2026-11-25T03:30:07+00:00 hyz python[2484467]: [backup] data/hyxstream.duckdb -> "
+    "/home/devs/hyx-backups/hyxstream.Wed.duckdb (444662 MB, hold 1.9s, total 4.2s, "
+    "same-device rename)",
+    "2026-11-26T03:30:06+00:00 hyz python[868063]: [backup] data/hyxstream.duckdb -> "
+    "/home/devs/hyx-backups/hyxstream.Thu.duckdb (457244 MB, hold 1.5s, total 4.1s, "
+    "same-device rename)",
+    "2026-11-27T03:30:08+00:00 hyz python[1108774]: [backup] data/hyxstream.duckdb -> "
+    "/home/devs/hyx-backups/hyxstream.Fri.duckdb (466829 MB, hold 1.6s, total 6.0s, "
+    "same-device rename)",
+    "2026-12-03T03:30:32+00:00 hyz python[2599342]: [backup] data/hyxlab.duckdb -> "
+    "/home/devs/hyx-backups/hyxlab.Thu.duckdb (43891 MB, hold 0.4s, total 31.4s, "
+    "same-device rename; every block checksum verified in 30.8s)",
+    "2026-12-03T03:37:02+00:00 hyz python[2599342]: [backup] attach_wait: on hyxstream.duckdb "
+    "1 attaches, 0 contended, worst attach 0.1s of 0.1s elapsed",
+    "2026-12-03T03:37:02+00:00 hyz python[2599342]: [backup] data/hyxstream.duckdb -> "
+    "/home/devs/hyx-backups/hyxstream.Thu.duckdb (520487 MB, hold 2.7s, total 390.2s, "
+    "same-device rename; every block checksum verified in 387.5s)",
+    "2026-12-03T03:37:02+00:00 hyz python[2599342]: [backup] data/hyxstream.duckdb: NOT "
+    "PUBLISHED -- 3 block(s) of the staged copy fail their checksum",
+    "-- No entries --",
+]
+D3 = datetime(2026, 12, 3, 20, 15, tzinfo=UTC)
+SLOTS_1203 = [
+    (datetime(2026, 11, 30, 3, 30, 3, tzinfo=UTC), 498_915_880_960),
+    (datetime(2026, 12, 1, 3, 30, 36, tzinfo=UTC), 503_042_813_952),
+    (datetime(2026, 12, 2, 3, 30, 37, tzinfo=UTC), 509_230_198_784),
+    (datetime(2026, 12, 3, 3, 30, 34, tzinfo=UTC), 520_487_448_576),
+    (D3, 527_900_000_000),
+]
+
+
+def _spans_1203() -> tuple[health.HoldReading, health.HoldReading]:
+    oldest = health.HoldReading(D3 - timedelta(hours=168), D3 - timedelta(hours=162), 345, 285.0)
+    recent = health.HoldReading(D3 - timedelta(hours=6), D3, 345, 343.0)
+    return oldest, recent
+
+
+def test_backup_lines_give_the_named_archives_size_at_the_copys_instant() -> None:
+    pts = health.parse_backup_sizes(BACKUP_LINES)
+    assert pts == [
+        (datetime(2026, 11, 25, 3, 30, 2, 800000, tzinfo=UTC), 444_662 * 10**6),
+        (datetime(2026, 11, 26, 3, 30, 1, 900000, tzinfo=UTC), 457_244 * 10**6),
+        (datetime(2026, 11, 27, 3, 30, 2, tzinfo=UTC), 466_829 * 10**6),
+        # printed 03:37:02Z after a 390.2 s run: the copy is 03:30:31.8Z
+        (datetime(2026, 12, 3, 3, 30, 31, 800000, tzinfo=UTC), 520_487 * 10**6),
+    ]
+    # another archive is asked for by name, as a path or bare
+    assert health.parse_backup_sizes(BACKUP_LINES, "data/hyxlab.duckdb") == [
+        (datetime(2026, 12, 3, 3, 30, 0, 600000, tzinfo=UTC), 43_891 * 10**6)
+    ]
+    assert health.parse_backup_sizes("\n".join(BACKUP_LINES), "hyxshadow.duckdb") == []
+
+
+def test_a_journal_point_beside_a_slot_on_disk_is_dropped_and_the_rest_are_kept() -> None:
+    journal = health.parse_backup_sizes(BACKUP_LINES)
+    merged = health.merge_size_points(SLOTS_1203, journal)
+    assert merged[: len(SLOTS_1203)] == SLOTS_1203
+    assert [at.day for at, _ in merged[len(SLOTS_1203) :]] == [25, 26, 27]
+    # the window is the constant: a point just past it is a different copy
+    slot = [(D3, 100)]
+    near = D3 - timedelta(hours=health.SHADOWHOLD_SAME_COPY_H, seconds=-1)
+    far = D3 - timedelta(hours=health.SHADOWHOLD_SAME_COPY_H, seconds=1)
+    assert health.merge_size_points(slot, [(near, 1), (far, 2)]) == [*slot, (far, 2)]
+
+
+def test_four_slots_cannot_size_the_windows_start_and_the_journal_lines_can() -> None:
+    oldest, recent = _spans_1203()
+    assert health.archive_growth(SLOTS_1203, oldest, recent) is None  # 12-03's `unread`
+    calls: list[int] = []
+
+    def journal() -> list[tuple[datetime, int]]:
+        calls.append(1)
+        return health.parse_backup_sizes(BACKUP_LINES)
+
+    g = health.sized_growth(SLOTS_1203, oldest, recent, journal)
+    assert g is not None and g.journal and calls == [1]
+    # 11-26 23:15Z sits between the 11-26 and 11-27 lines: 457.2 + 9.6 * 19.75 / 24
+    assert g.then_b / GB == pytest.approx(465.13, abs=0.01)
+    assert g.ratio == pytest.approx(1.13, abs=0.01)
+    line = health.shadow_hold_line(health.ShadowHold(recent, oldest, frozenset({1}), 0, 0, g))
+    assert "x1.20 = flat" in line
+    assert (
+        "; archive: file 465 -> 527 GB x1.13, hold per GB x1.06 (sized from the backup's "
+        "journal lines: the slots on disk do not reach both spans) |"
+    ) in line
+
+
+def test_slots_that_reach_both_spans_never_open_the_journal() -> None:
+    oldest, recent = _spans_1203()
+    full = [(D3 - timedelta(days=7, hours=17), 455 * GB), *SLOTS_1203]
+
+    def journal() -> list[tuple[datetime, int]]:
+        raise AssertionError("the journal was read with the slots in reach")
+
+    g = health.sized_growth(full, oldest, recent, journal)
+    assert g is not None and not g.journal
+    line = health.shadow_hold_line(health.ShadowHold(recent, oldest, frozenset({1}), 0, 0, g))
+    assert "journal lines" not in line
+    # no older span to compare: nothing to size, and nothing read for it
+    assert health.sized_growth(SLOTS_1203, None, recent, journal) is None
+
+
+def test_a_journal_that_does_not_reach_either_stays_unread() -> None:
+    oldest, recent = _spans_1203()
+    assert health.sized_growth(SLOTS_1203, oldest, recent, lambda: []) is None
+    late = health.parse_backup_sizes(BACKUP_LINES[5:])  # only the night a slot already covers
+    assert health.sized_growth(SLOTS_1203, oldest, recent, lambda: late) is None
+
+
+def test_the_digest_reads_the_backup_units_journal_past_the_window(monkeypatch) -> None:
+    """End to end through `read_shadow_hold`: the third journal read is the
+    backup unit's, reaches the night before the window's first span, and an
+    unreadable one leaves the size unread rather than failing the row."""
+    shadow = _run(D3 - timedelta(hours=168), 6, 0.80, 700) + _run(
+        D3 - timedelta(hours=6), 6, 1.00, 798
+    )
+    seen: list[tuple[str, int]] = []
+    backup_text: list[str | None] = ["\n".join(BACKUP_LINES)]
+
+    def fake(args: list[str], hours: int) -> str | None:
+        seen.append((args[1], hours))
+        if args[1] == health.SHADOWHOLD_UNIT:
+            return "\n".join(shadow)
+        if args[1] == health.SHADOWHOLD_BACKUP_JOURNAL_UNIT:
+            return backup_text[0]
+        return ""
+
+    monkeypatch.setattr(health, "_journal_hourly", fake)
+    monkeypatch.setattr(health, "read_archive_sizes", lambda now: SLOTS_1203)
+    hold = health.read_shadow_hold(D3)
+    assert isinstance(hold, health.ShadowHold)
+    assert hold.archive is not None and hold.archive.journal
+    assert seen[-1] == (
+        health.SHADOWHOLD_BACKUP_JOURNAL_UNIT,
+        health.SHADOWHOLD_WINDOW_H + health.SHADOWHOLD_BACKUP_JOURNAL_PAD_H,
+    )
+    assert "x1.25 = CLIMB" in health.shadow_hold_line(hold)
+    assert "; tracks the archive: file 465 -> 527 GB x1.13" in health.shadow_hold_line(hold)
+    backup_text[0] = None
+    hold = health.read_shadow_hold(D3)
+    assert isinstance(hold, health.ShadowHold) and hold.archive is None
+    assert "archive size over the same spans unread" in health.shadow_hold_line(hold)
+
+
+def test_the_backup_still_prints_the_line_the_digest_parses() -> None:
+    """The fixture is a copy of the journal; this pins the producer's format
+    string to the parser, so a reworded backup line fails here and not as a
+    silent `unread`."""
+    import re
+
+    src = (health.REPO / "collector" / "backup.py").read_text()
+    fmt = re.search(r'f"\[backup\] \{db\} -> \{res\.path\} \(\{mb:\.0f\} MB,"\s+f"([^"]+)"', src)
+    assert fmt is not None, "collector.backup no longer prints `[backup] <db> -> <slot> (N MB,`"
+    rendered = "[backup] data/hyxstream.duckdb -> /b/hyxstream.Thu.duckdb (520487 MB," + (
+        fmt.group(1).replace("{res.hold_s:.1f}", "2.7").replace("{res.total_s:.1f}", "390.2")
+    ).replace("{leg}", "same-device rename")
+    line = f"2026-12-03T03:37:02+00:00 hyz python[1]: {rendered}"
+    assert health.parse_backup_sizes([line]) == [
+        (datetime(2026, 12, 3, 3, 30, 31, 800000, tzinfo=UTC), 520_487 * 10**6)
+    ]
