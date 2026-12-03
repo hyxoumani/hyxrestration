@@ -9,7 +9,12 @@ sibling's lake nightly (PSI io full 36%), reached the file 943 s after
 collection, and 15 tests failed with `age 943s`: the promote gate went red
 on the host's speed, not on the code.
 
-The module set is DISCOVERED (every tracked `tests/*.py`), never listed.
+The module set is DISCOVERED, never listed -- and it is every `tests/*.py`
+git does not IGNORE, tracked or not. Until 2026-12-03 it was the tracked
+ones, and a test module is untracked for exactly the runs that decide
+whether it is committed: a new file with `DAY = datetime.now(UTC)...` at
+its top passed the full suite, was committed on that green, and failed the
+next run. The scan saw it one commit too late.
 """
 
 import ast
@@ -29,11 +34,15 @@ WALL_CLOCK = {
 }
 
 
-def _test_modules() -> list[Path]:
+def _test_modules(root: Path = ROOT) -> list[Path]:
     out = subprocess.run(
-        ["git", "ls-files", "tests/*.py"], cwd=ROOT, capture_output=True, text=True, check=True
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "tests/*.py"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout.split()
-    return [ROOT / p for p in out]
+    return [root / p for p in out]
 
 
 def import_time_stamps(source: str) -> list[tuple[int, str]]:
@@ -90,6 +99,21 @@ def test_the_scanner_leaves_per_test_stamps_alone():
         "f = lambda: datetime.now()\n"
     )
     assert import_time_stamps(src) == []
+
+
+def test_a_test_module_not_yet_committed_is_in_the_set(tmp_path):
+    """The new module is the one most likely to carry the stamp, and it is
+    untracked on every run before its own commit."""
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    (tmp_path / "tests").mkdir()
+    for name in ("test_tracked.py", "test_new.py", "test_ignored.py"):
+        (tmp_path / "tests" / name).write_text("X = 1\n")
+    (tmp_path / ".gitignore").write_text("tests/test_ignored.py\n")
+    subprocess.run([*git, "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "add", ".gitignore", "tests/test_tracked.py"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "one"], cwd=tmp_path, check=True)
+    got = {p.name for p in _test_modules(tmp_path)}
+    assert got == {"test_tracked.py", "test_new.py"}
 
 
 def test_no_test_module_stamps_the_clock_at_import():
