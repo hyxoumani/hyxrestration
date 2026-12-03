@@ -5725,7 +5725,10 @@ Format: what happened → root cause → error type → prevention tier
     seconds is not separable from the journal. The x1.3-2.3 inside QA's
     window stands on its own: five of the eight days have no long burst
     there. The digest row prints both overlaps and claims neither as the
-    cause. **Levers.** IO priority is not
+    cause. A plain sequential read is not it either: `hyxlab.blockscan`
+    over a 485 GiB copy (436 s, 1.19 GB/s, 15:10-15:18Z the same day)
+    moved the stream's held seconds 32.2 -> 40.6 a period, worst flush
+    3.0 s. **Levers.** IO priority is not
     available to a user unit on this box: the user manager is delegated
     `cpu memory pids` (no `io`), and the NVMe scheduler is `[none]`, so
     neither `IOWeight` nor an idle IO class does anything -- delegating

@@ -358,6 +358,16 @@ writes.
 - `hyxlab.blockscan` and the backup on a split file (both read the file,
   not the catalog; expected unchanged). The rehearsal copies were not
   block-scanned: 500 GB of read on a host already at 18% IO stall.
+  **Scanned 2026-12-03 15:10-15:18Z** (branch ab880ef, stable venv, 6G
+  units, a reflink copy of `hyxstream.Thu.duckdb` the backup had verified
+  at 03:30Z; `~/scratch/tmp/split/scan.sh`, copy deleted): the by-hand
+  `--split` held the copy 1.52 s and wrote 18.6 MB, and `hyxlab.blockscan`
+  then read all 1,985,502 blocks in 436.1 s with **0 checksum
+  mismatches**. That covers the SPLIT only: `--roll` right after it is a
+  no-op (`rolled: nothing (every head is empty)`), so a file that has
+  taken flushes into its head and sealed one is still unscanned. The
+  scan's cost to the live stream: held seconds per period 32.2 -> 40.6,
+  worst flush 3.0 s.
 - `--unsplit` at depth: the rehearsal moved 700k rows; a week of head is
   ~3.5B. The chunk size comes from a 55M-row `INSERT ... SELECT` (26-29 s,
   3.8 GB peak RSS in a 6G unit), not from a run of the tool at that size.
