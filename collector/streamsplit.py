@@ -31,9 +31,17 @@ would in fact keep flushing across a split made between two of its flushes
 copy), but DuckDB's file lock excludes nothing between a daemon's write
 bursts and this repo does not let a second process write a daemon-owned
 file in those gaps (EXP-1372, `tests/test_owned_db_discipline.py`). The
-consequence is written down rather than worked around: a split costs one
-stop/start of the daemon, and a WEEKLY roll must not -- that roll belongs
-inside the daemon, at a flush boundary, and is not built yet.
+consequence is written down rather than worked around: BY THIS TOOL a split
+or a roll costs one stop/start of the daemon. So the owner does both itself
+(`StreamStore._maintain_layout`, inside the attach a flush already holds):
+the weekly roll with nobody asking, and the first split when asked --
+
+    python -m collector.streamsplit --request-split
+
+writes `<archive>.split-request`, which the daemon's next flush reads and
+consumes; its journal says `archive layout: split on request ...`. The DDL
+itself (`layout_split`, `layout_roll`) lives in `hyxlab.streamstore` for
+that reason and is imported here.
 
 `--split` also refuses unless the tree the stream unit will START from has
 the layout-aware writer (`streamstore.insert_target`): an older writer's
@@ -54,7 +62,15 @@ from pathlib import Path
 from hyxlab.diskfloor import refuse_below_floor
 from hyxlab.lockid import db_owner_lock_or_reason
 from hyxlab.store import held_attach
-from hyxlab.streamstore import SPLIT_TABLES, table_parts
+from hyxlab.streamstore import (
+    HEAD_ROLL_AGE_S,
+    SPLIT_REQUEST_SUFFIX,
+    SPLIT_TABLES,
+    SplitRefused,
+    table_parts,
+)
+from hyxlab.streamstore import layout_roll as roll
+from hyxlab.streamstore import layout_split as split
 
 STREAM_DB = "data/hyxstream.duckdb"
 STREAM_UNIT = "hyxlab-stream.service"
@@ -72,37 +88,6 @@ UNSPLIT_CHUNK_H = 3.0
 UNSPLIT_FINAL_ROWS = 5_000_000
 
 
-class SplitRefused(RuntimeError):
-    """The file is not in the state the action needs. Nothing was written."""
-
-
-def _ddl(conn, table: str) -> str:
-    return conn.execute("SELECT sql FROM duckdb_tables() WHERE table_name = ?", [table]).fetchone()[
-        0
-    ]
-
-
-def _create_like(conn, src: str, dst: str) -> None:
-    """`dst` with `src`'s exact definition (types AND `NOT NULL`s, which
-    `CREATE TABLE ... AS` and `LIKE` do not both keep), from the catalog."""
-    ddl = _ddl(conn, src)
-    made = ddl.replace(f"TABLE {src}", f"TABLE {dst}", 1)
-    if made == ddl:
-        raise SplitRefused(f"cannot derive {dst}'s definition from {src}'s: {ddl[:80]!r}")
-    conn.execute(made)
-
-
-def _set_view(conn, table: str, parts: list[str]) -> None:
-    conn.execute(f"DROP VIEW IF EXISTS {table}")
-    conn.execute(
-        f"CREATE VIEW {table} AS " + " UNION ALL ".join(f"SELECT * FROM {p}" for p in parts)
-    )
-
-
-def _is_split(conn, table: str) -> bool:
-    return table_parts(conn, table) != [table]
-
-
 def status(conn) -> dict[str, dict[str, int]]:
     """Rows per part, per big table. The counts are per TABLE (folded from
     statistics), never through a view."""
@@ -112,52 +97,6 @@ def status(conn) -> dict[str, dict[str, int]]:
         }
         for t in SPLIT_TABLES
     }
-
-
-def split(conn) -> list[str]:
-    """Rename each big table to `_base`, create its `_head`, keep the name
-    as a view. All three or none: the caller's transaction."""
-    done = [t for t in SPLIT_TABLES if _is_split(conn, t)]
-    if done:
-        raise SplitRefused(f"already split: {', '.join(done)}")
-    for t in SPLIT_TABLES:
-        conn.execute(f"ALTER TABLE {t} RENAME TO {t}_base")
-        _create_like(conn, f"{t}_base", f"{t}_head")
-        _set_view(conn, t, [f"{t}_base", f"{t}_head"])
-    return list(SPLIT_TABLES)
-
-
-def roll(conn, day: datetime | None = None) -> dict[str, str]:
-    """Seal each non-empty head as `T_w<YYYYMMDD>` (the UTC day of the
-    roll), give `T` a new empty head and rebuild its view. Returns
-    {table: sealed name}. An empty head is left as it is: an empty sealed
-    table is a view branch that buys nothing.
-
-    Named by the day it was SEALED, not by what it holds: the names then
-    sort in the order the tables were written, which is the order
-    `table_parts` and every reader's pruning assume, whatever a late spill
-    drain put inside one."""
-    stamp = (day or datetime.now(UTC)).strftime("%Y%m%d")
-    missing = [t for t in SPLIT_TABLES if not _is_split(conn, t)]
-    if missing:
-        raise SplitRefused(f"not split: {', '.join(missing)} -- nothing to roll")
-    sealed: dict[str, str] = {}
-    for t in SPLIT_TABLES:
-        parts = table_parts(conn, t)
-        head = f"{t}_head"
-        if parts[-1] != head:
-            raise SplitRefused(f"{t} has no head (parts: {parts})")
-        if conn.execute(f"SELECT count(*) FROM {head}").fetchone()[0] == 0:
-            continue
-        name = f"{t}_w{stamp}"
-        if name in parts:
-            raise SplitRefused(f"{name} exists: a head was already sealed on that day")
-        conn.execute(f"DROP VIEW {t}")
-        conn.execute(f"ALTER TABLE {head} RENAME TO {name}")
-        _create_like(conn, name, head)
-        _set_view(conn, t, [*parts[:-1], name, head])
-        sealed[t] = name
-    return sealed
 
 
 def unsplit_step(conn, table: str, *, chunk_h: float, final_rows: int) -> tuple[bool, int]:
@@ -206,12 +145,17 @@ def _unit_working_dir(unit: str) -> str:
 
 
 def next_writer_state(
-    db: str, unit: str = STREAM_UNIT, working_dir=_unit_working_dir
+    db: str,
+    unit: str = STREAM_UNIT,
+    working_dir=_unit_working_dir,
+    needs: str = "insert_target",
 ) -> tuple[str, str]:
     """Can the daemon that will next flush into `db` write a split file?
 
     ('none', why)  the stream unit does not own this file (a copy, a test)
-    ('aware', why) the tree the unit starts from has `insert_target`
+    ('aware', why) the tree the unit starts from has `needs` (the writer
+                   that resolves its target per load; for a REQUEST, the
+                   `_maintain_layout` that reads it)
     ('stale', why) it does not, or cannot be shown to
 
     Read from the unit's own WorkingDirectory, not from a flag the operator
@@ -230,8 +174,8 @@ def next_writer_state(
         if not (owned.exists() and Path(db).exists() and os.path.samefile(owned, db)):
             return "none", f"{unit} ({tree}) does not own {db}"
         src = tree / "hyxlab" / "streamstore.py"
-        if "def insert_target(" not in src.read_text():
-            return "stale", f"{src} has no insert_target: {unit} would insert into the name"
+        if f"def {needs}(" not in src.read_text():
+            return "stale", f"{src} has no {needs}: {unit} cannot do what this asks of it"
     except OSError as e:
         return "stale", f"cannot read {unit}'s tree {wd}: {e}"
     return "aware", f"{unit} starts from {src}"
@@ -265,9 +209,40 @@ def _burst(db: str, body):
     return out
 
 
+def request_path(db: str) -> Path:
+    return Path(db).with_name(Path(db).name + SPLIT_REQUEST_SUFFIX)
+
+
+def request_split(db: str) -> Path:
+    """Ask the RUNNING owner for the first split: write the marker its next
+    flush reads (`StreamStore._maintain_layout`). Writes no byte of the
+    archive and takes no lock -- the daemon does the DDL, in its own attach.
+    Refused on a file already split, and unless the unit's tree has the
+    code that reads the marker (it would sit there unread, and then fire at
+    whatever restart first brought that code)."""
+    with held_attach(db) as conn:
+        done = [t for t in SPLIT_TABLES if table_parts(conn, t) != [t]]
+    if done:
+        raise SplitRefused(f"already split: {', '.join(done)}")
+    state, why = next_writer_state(db, needs="_maintain_layout")
+    if state != "aware":
+        raise SplitRefused(f"no running owner would read the request -- {why}")
+    path = request_path(db)
+    path.write_text(f"requested {datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ} by pid {os.getpid()}\n")
+    return path
+
+
 def _print_status(db: str) -> None:
     with held_attach(db) as conn:
         got = status(conn)
+    if request_path(db).exists():
+        print(
+            f"[streamsplit] SPLIT REQUESTED ({request_path(db).read_text().strip()}):"
+            " the owner's next flush performs it"
+        )
+    print(
+        f"[streamsplit] the owner seals a head {HEAD_ROLL_AGE_S / 86400.0:g} d after its first row"
+    )
     for t, parts in got.items():
         layout = "unsplit" if list(parts) == [t] else f"split, {len(parts)} part(s)"
         print(f"[streamsplit] {t}: {layout}")
@@ -281,6 +256,11 @@ def main(argv: list[str] | None = None) -> int:
     act = ap.add_mutually_exclusive_group(required=True)
     act.add_argument("--status", action="store_true", help="rows per part; read-only")
     act.add_argument("--split", action="store_true")
+    act.add_argument(
+        "--request-split",
+        action="store_true",
+        help="ask the running daemon to split at its next flush (no stop)",
+    )
     act.add_argument("--roll", action="store_true")
     act.add_argument("--unsplit", action="store_true")
     ap.add_argument("--chunk-hours", type=float, default=UNSPLIT_CHUNK_H)
@@ -288,6 +268,19 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.status:
         _print_status(args.db)
+        return 0
+    if args.request_split:
+        # Not a write of the archive: the owner performs it. No owner lock
+        # (the daemon holds it, and is meant to be running).
+        try:
+            path = request_split(args.db)
+        except SplitRefused as e:
+            print(f"[streamsplit] REFUSED: {e}", file=sys.stderr)
+            return 2
+        print(
+            f"[streamsplit] split requested ({path}); read the stream journal for"
+            " `archive layout: split on request` at its next flush"
+        )
         return 0
     # Every other action writes a daemon-owned file: take its owner lock,
     # held to process exit, and leave 75 when the daemon has it.

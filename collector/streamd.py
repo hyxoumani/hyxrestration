@@ -2609,6 +2609,11 @@ class Daemon:
             # next flush with rows -- so its span understates a hold at the
             # FRONT too, by however long the buffer stayed empty, which is
             # not `period_s` and is not bounded by it.
+            # A requested split or the weekly roll rode this flush's attach,
+            # or failed to (the flush is committed either way): the store
+            # prints nothing, so its one line is logged here.
+            if out.layout:
+                _log(f"archive layout: {out.layout}")
             if out.touched:
                 self.stalls.ok(datetime.now(UTC))
             # A hold as long as the flush period means the file was never
@@ -2876,6 +2881,8 @@ class Daemon:
             # An untouched drain is not a recovery and is not a loss: the
             # episode simply outlives this process, which is what
             # `interrupted` says (and is a no-op when none is open).
+            if out.layout:
+                _log(f"archive layout: {out.layout}")
             if out.touched:
                 self.stalls.ok(now)
             else:

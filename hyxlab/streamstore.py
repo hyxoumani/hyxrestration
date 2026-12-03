@@ -403,6 +403,113 @@ def row_count(conn: duckdb.DuckDBPyConnection, table: str) -> int:
     )
 
 
+# --- the layout's own DDL ---------------------------------------------------
+# Here, in the kernel, and not in `collector.streamsplit` where it was first
+# written: the OWNER performs the weekly roll (and a requested first split)
+# inside its own flush attach (`StreamStore._maintain_layout`), and the
+# kernel does not import the collector. The by-hand tool imports these.
+
+#: A head whose oldest `book_events` row is this old is sealed at the next
+#: check. A week: ~28k row groups in the head, ~14 MB a flush by its end
+#: against 16-21 MB at its start (the proposal's 'What was measured').
+HEAD_ROLL_AGE_S = 7 * 86400.0
+
+#: How often a flush asks whether the head is due. The question is one
+#: catalog read and one `min` folded from a table's statistics (~0.01 s),
+#: but it is asked INSIDE the hold every reader waits on, 5,760 flushes a
+#: day, for an answer that changes once a week.
+LAYOUT_CHECK_S = 3600.0
+
+#: `<archive><suffix>` beside the archive asks the owner for the first split
+#: at its next flush (`collector.streamsplit --request-split` writes it).
+#: Consumed by one attempt, whatever its outcome.
+SPLIT_REQUEST_SUFFIX = ".split-request"
+
+
+class SplitRefused(RuntimeError):
+    """The file is not in the state the action needs. Nothing was written."""
+
+
+def _ddl(conn, table: str) -> str:
+    return conn.execute("SELECT sql FROM duckdb_tables() WHERE table_name = ?", [table]).fetchone()[
+        0
+    ]
+
+
+def _create_like(conn, src: str, dst: str) -> None:
+    """`dst` with `src`'s exact definition (types AND `NOT NULL`s, which
+    `CREATE TABLE ... AS` and `LIKE` do not both keep), from the catalog."""
+    ddl = _ddl(conn, src)
+    made = ddl.replace(f"TABLE {src}", f"TABLE {dst}", 1)
+    if made == ddl:
+        raise SplitRefused(f"cannot derive {dst}'s definition from {src}'s: {ddl[:80]!r}")
+    conn.execute(made)
+
+
+def _set_view(conn, table: str, parts: list[str]) -> None:
+    conn.execute(f"DROP VIEW IF EXISTS {table}")
+    conn.execute(
+        f"CREATE VIEW {table} AS " + " UNION ALL ".join(f"SELECT * FROM {p}" for p in parts)
+    )
+
+
+def is_split(conn, table: str) -> bool:
+    return table_parts(conn, table) != [table]
+
+
+def layout_split(conn) -> list[str]:
+    """Rename each big table to `_base`, create its `_head`, keep the name
+    as a view. All three or none: the caller's transaction."""
+    done = [t for t in SPLIT_TABLES if is_split(conn, t)]
+    if done:
+        raise SplitRefused(f"already split: {', '.join(done)}")
+    for t in SPLIT_TABLES:
+        conn.execute(f"ALTER TABLE {t} RENAME TO {t}_base")
+        _create_like(conn, f"{t}_base", f"{t}_head")
+        _set_view(conn, t, [f"{t}_base", f"{t}_head"])
+    return list(SPLIT_TABLES)
+
+
+def layout_roll(conn, day: datetime | None = None) -> dict[str, str]:
+    """Seal each non-empty head as `T_w<YYYYMMDD>` (the UTC day of the
+    roll), give `T` a new empty head and rebuild its view. Returns
+    {table: sealed name}. An empty head is left as it is: an empty sealed
+    table is a view branch that buys nothing.
+
+    Named by the day it was SEALED, not by what it holds: the names then
+    sort in the order the tables were written, which is the order
+    `table_parts` and every reader's pruning assume, whatever a late spill
+    drain put inside one."""
+    stamp = (day or datetime.now(UTC)).strftime("%Y%m%d")
+    missing = [t for t in SPLIT_TABLES if not is_split(conn, t)]
+    if missing:
+        raise SplitRefused(f"not split: {', '.join(missing)} -- nothing to roll")
+    sealed: dict[str, str] = {}
+    for t in SPLIT_TABLES:
+        parts = table_parts(conn, t)
+        head = f"{t}_head"
+        if parts[-1] != head:
+            raise SplitRefused(f"{t} has no head (parts: {parts})")
+        if conn.execute(f"SELECT count(*) FROM {head}").fetchone()[0] == 0:
+            continue
+        name = f"{t}_w{stamp}"
+        if name in parts:
+            raise SplitRefused(f"{name} exists: a head was already sealed on that day")
+        conn.execute(f"DROP VIEW {t}")
+        conn.execute(f"ALTER TABLE {head} RENAME TO {name}")
+        _create_like(conn, name, head)
+        _set_view(conn, t, [*parts[:-1], name, head])
+        sealed[t] = name
+    return sealed
+
+
+def oldest_head_recv_ts(conn: duckdb.DuckDBPyConnection, table: str) -> datetime | None:
+    """The oldest `recv_ts` in `table`'s head: one base table, so the `min`
+    folds from its statistics. None for an empty head. The caller has
+    established that the file is split."""
+    return conn.execute(f"SELECT min(recv_ts) FROM {table}_head").fetchone()[0]
+
+
 def _naive_utc(dt: datetime | None) -> datetime | None:
     if dt is None or dt.tzinfo is None:
         return dt
@@ -895,6 +1002,11 @@ class FlushOutcome:
     #: connection existed to the moment it was closed. None when the file
     #: was never opened -- an unmeasured hold is never 0.0 (mistakes #91).
     held_s: float | None = None
+    #: What the flush's attach did to the archive's LAYOUT after its rows
+    #: were committed -- a requested split, a weekly roll, or the failure of
+    #: one -- as one line for the owner's journal. None on every other flush
+    #: (see `StreamStore._maintain_layout`).
+    layout: str | None = None
 
 
 #: How far back `announced_opens` reads `stream_lifecycle` for `created`
@@ -967,6 +1079,9 @@ class StreamStore:
         # across its decision and then calls `flush`/`spill_all` under it;
         # see `exclusive` and `streamd.DRAIN_LOCK_WAIT_S`.
         self._flush_lock = threading.RLock()
+        # `time.monotonic()` of the last layout check (`_maintain_layout`);
+        # None until the first flush that opens the file, so a boot asks once.
+        self._layout_checked: float | None = None
         # True from a failed flush until the next one that lands: see the
         # staging order in `flush_outcome`. Read and written under the lock.
         self._stage_in_hold = False
@@ -1306,6 +1421,7 @@ class StreamStore:
             held_s: float | None = None
             batch: tuple = (events, trades, gaps, tickers, lifecycles, heartbeats, subevents)
             staged: tuple[_Staged, ...] = ()
+            layout: str | None = None
             try:
                 try:
                     # STAGE BEFORE THE OPEN: the CSV files are ~1.1 s of pure
@@ -1337,6 +1453,10 @@ class StreamStore:
                             self._insert(conn, *batch)
                         else:
                             self._insert_chunked(conn, batch)
+                        # AFTER the rows are committed and before `t_body`:
+                        # its seconds are in the hold and in none of the four
+                        # steps, so a roll reads as `other` on STREAMHOLD.
+                        layout = self._maintain_layout(conn)
                         t_body = time.monotonic()
                 finally:
                     _unlink_staged(staged)
@@ -1362,7 +1482,85 @@ class StreamStore:
             self._spill_done_path.unlink(missing_ok=True)
             self._spill_path.unlink(missing_ok=True)
             self.spilled = 0
-            return FlushOutcome(rows=n, touched=True, held_s=held_s)
+            return FlushOutcome(rows=n, touched=True, held_s=held_s, layout=layout)
+
+    @property
+    def split_request_path(self) -> Path:
+        return self.path.with_name(self.path.name + SPLIT_REQUEST_SUFFIX)
+
+    def _maintain_layout(self, conn: duckdb.DuckDBPyConnection) -> str | None:
+        """The head split's upkeep, by the owner, in the attach a flush
+        already holds: the first split when one was requested, and the roll
+        when the head's oldest row is `HEAD_ROLL_AGE_S` old. Returns one
+        line when it did (or failed to do) something, else None.
+
+        WHY HERE (`docs/plans/stream-head-split/proposal.md`, build step 4).
+        Both are renames plus a view -- about a second, no row copied -- but
+        this file has one writer, and DuckDB's file lock excludes nothing
+        between that writer's bursts (EXP-1372), so no other process may do
+        them while the daemon runs. Done by hand they cost a stop/start of
+        the daemon: every shard reconnecting, ~15 s of gap rows, once a week,
+        for a rename. Done here they cost the flush that carries them ~1.2 s
+        of extra hold.
+
+        A FAILURE HERE MUST NOT FAIL THE FLUSH. The rows are already
+        committed; an exception escaping to `flush_outcome` would restore
+        the batch to the buffer and the next flush would write it a second
+        time. So everything is caught, the layout transaction is rolled
+        back (it is all-or-nothing: three tables or none), and the failure
+        is the returned line. A roll that failed is asked again at the next
+        check, `LAYOUT_CHECK_S` later, not at every flush. A REQUEST is
+        consumed by one attempt whatever came of it -- a split that cannot
+        be made must not be retried inside every 15 s hold -- and is left
+        standing only if the process dies before the attempt ends.
+        """
+        requested = self.split_request_path.exists()
+        now_m = time.monotonic()
+        due = self._layout_checked is None or now_m - self._layout_checked >= LAYOUT_CHECK_S
+        if not (requested or due):
+            return None
+        self._layout_checked = now_m
+        clock = SPLIT_TABLES[0]
+        try:
+            split_now = is_split(conn, clock)
+            if requested:
+                try:
+                    if split_now:
+                        return "split request dropped: the archive is already split"
+                    conn.execute("BEGIN")
+                    done = layout_split(conn)
+                    conn.execute("COMMIT")
+                    return (
+                        f"split on request: {', '.join(done)} are now views over"
+                        " <name>_base + <name>_head; this store's next flush lands in the heads"
+                    )
+                finally:
+                    self.split_request_path.unlink(missing_ok=True)
+            if not split_now:
+                return None
+            oldest = oldest_head_recv_ts(conn, clock)
+            now = datetime.now(UTC)
+            if oldest is None:
+                return None
+            age_s = (now.replace(tzinfo=None) - oldest).total_seconds()
+            if age_s < HEAD_ROLL_AGE_S:
+                return None
+            conn.execute("BEGIN")
+            sealed = layout_roll(conn, day=now)
+            conn.execute("COMMIT")
+            return (
+                f"rolled: the head's oldest {clock} row was {age_s / 86400.0:.1f} d old;"
+                f" sealed {', '.join(sealed.values())}"
+            )
+        except Exception as exc:
+            # Raises when no transaction was open (the failure came before
+            # BEGIN): nothing to undo then.
+            with contextlib.suppress(duckdb.Error):
+                conn.execute("ROLLBACK")
+            return (
+                f"layout FAILED ({type(exc).__name__}: {str(exc)[:200]}); rolled back -- the"
+                " flush that carried it is committed and unaffected"
+            )
 
     def take_flush_holds(self) -> tuple[int, float, float]:
         """`(flushes that opened the archive, seconds held in total, longest

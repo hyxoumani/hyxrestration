@@ -16,7 +16,7 @@ import duckdb
 import pytest
 
 from collector import streamsplit
-from hyxlab import store
+from hyxlab import store, streamstore
 from hyxlab.streamstore import (
     SPLIT_TABLES,
     StreamStore,
@@ -282,7 +282,7 @@ def test_a_failed_action_leaves_the_file_as_it_was(archive, monkeypatch):
     """One transaction per attach: a split that dies after the first table
     was renamed rolls back, and the daemon's next flush finds its tables."""
     s, path = archive
-    real = streamsplit._set_view
+    real = streamstore._set_view
     calls = []
 
     def boom(conn, table, parts):
@@ -291,7 +291,7 @@ def test_a_failed_action_leaves_the_file_as_it_was(archive, monkeypatch):
             raise duckdb.Error("injected")
         real(conn, table, parts)
 
-    monkeypatch.setattr(streamsplit, "_set_view", boom)
+    monkeypatch.setattr(streamstore, "_set_view", boom)  # the DDL lives in the kernel
     monkeypatch.setattr(streamsplit, "next_writer_state", lambda db: ("none", "a test file"))
     with pytest.raises(duckdb.Error, match="injected"):
         streamsplit.main(["--db", str(path), "--split"])
