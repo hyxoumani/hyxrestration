@@ -1399,6 +1399,24 @@ as unreadable; neither is a zero. First live read 2026-10-28 08:50Z:
   2026-11-29 QA certifies a breach that started 30 h or more after the
   prior run's start as `catch-up after a missed slot` -- FAIL once,
   WATCH after, the abort class's rule (mistakes #256).
+- **And one catch-up run does not finish a backlog the per-series
+  budgets cut.** After the 11-30 and 12-01 aborts the 12-02 run walked
+  94,593 markets in 15.82 h and still left 7 series `TRUNCATED`, 294.8 h
+  of close-time behind between them; the 12-03 run, on its own slot
+  behind a run that exited 0, cut the same seven again and ran over
+  15 h. The walk is the wrong thing to watch while series sit at their
+  budget (every run walks the same budget-shaped total); the frontiers
+  are what move: KXETHD closing 6.6 h a day, KXSOLD/KXSOLE 12, the daily
+  batch series (KXNASDAQ100U: one 2,800-3,200-market batch a run against
+  a budget of 2,000 cut at a whole close-time) only on the weekend's
+  empty days. Since 2026-12-03 QA certifies an over-budget run as
+  `catch-up carried over` when the run before it exited 0, was itself a
+  certified catch-up, left a backlog, and this one left fewer hours of it
+  (`qa.run_backlog`: the summed frontier lag of the series a run cut,
+  from `sweep_log`, read inside the archive hold) -- FAIL once, WATCH
+  after. A run whose hours owed do not fall gets no clause: that is a
+  stale budget, repaired at `sweep.SERIES_MAX_MARKETS` or the constant
+  (mistakes #271).
 - **A healthy sweep's wall is the venue's OPEN-MARKET COUNT, not drift
   (measured 2026-10-15 over 14 healthy runs 09-27..10-14):**
   `wall_min = 97 + 8.4 x (markets / 1000)`, r = 0.89, residual sd 23
