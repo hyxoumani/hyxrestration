@@ -793,6 +793,37 @@ structure — see [venues](venues.md)).
    archive's `poly_prices` mapping 10 of 10.
 5. **News-lag event studies** — pattern first (B4+atlas), strategy only
    if one shows at daily horizons (GDELT honesty caps sub-daily).
+   **PROBE 2026-12-03 (the event SET only -- no price was read, nothing
+   registered, no backtest; `news_items` from the backup slot
+   `hyxlab.Thu.duckdb`): at daily horizons the archive holds no event set
+   to study.** 947,787 GDELT items over 146 consecutive days (07-10 ..
+   12-02, no day missing), five topics (energy 529k, inflation 337k,
+   rates_fed 120k, jobs 112k, extreme_heat 75k). Weekend volume is about
+   half a weekday's on every topic, so a spike is read against the same
+   WEEKDAY: log count minus the median log count of that weekday over the
+   prior 8 weeks, z against those residuals (prior days only; 104
+   eligible days a topic). z >= 2 on **26 of 520 topic-days** -- energy 1,
+   extreme_heat 3, rates_fed 4, jobs 8, inflation 10 -- where a normal
+   null expects 12. **Ten of the 26 sit on or one day after a date the
+   archive's own tables schedule**: the Fed-decision close days of
+   `KXFEDDECISION` (09-16, 10-28: inflation 09-15/16/17 and 10-29,
+   rates_fed 09-16, jobs 10-28), the payrolls first prints (`PAYEMS`
+   stamped 10-04 and 11-08 for the Friday releases 10-02 and 11-06: jobs
+   10-02, 11-06, 11-07) and the October CPI (inflation 10-15). The other
+   16 are mostly at z 2.0-2.9, four of them weekend days at 2.0-2.1 --
+   the count chance gives. So a count-spike detector on this archive
+   finds the release calendar, which the market knows to the minute and
+   item 2 already studies with exact vintages, plus noise. What the
+   archive does NOT carry: `published_at` is NULL on every row and
+   `symbols` is empty on every row, so an item's only time is
+   `knowable_at`, the 15-minute GKG file stamp (all four quarter-hours,
+   ~237k each) -- when GDELT batched it, an unknown lag after the story
+   -- which is the honesty cap on sub-daily, and it biases a sub-daily
+   study toward "price led the news". Not examined: tone (a daily mean
+   over hundreds to thousands of items), titles. **Disposition: parked,
+   not dead -- it re-opens only with a source that stamps publication
+   time, or with a year of days (an unscheduled-event count that clears
+   chance by ~30 a topic); neither is a pass's to wait on.**
 
 ## Hard rules
 
