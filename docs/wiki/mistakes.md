@@ -5678,6 +5678,32 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+268. **2026-12-03 09:10Z -- a new test module passed the full suite, was
+    committed on that green, and failed the next run** (class: #98's
+    mirror in the test tree -- a guard whose SUBJECT SET is read from what
+    is already committed cannot see the file a commit is about to add).
+    `tests/test_clock_stamp_discipline.py` scanned `git ls-files tests/*.py`
+    for a wall clock read at import. On the `stream-head-split` branch a
+    new `tests/test_stream_head_split_upkeep.py` carried `DAY =
+    datetime.now(UTC).strftime(...)` at module level; the branch suite ran
+    3332 green with the file untracked, the commit (adc38e3) was pushed on
+    it, and the next full run failed `test_no_test_module_stamps_the_clock_
+    at_import` on exactly that line. Nothing shipped on it (the branch is
+    unmerged) and the stamp itself was the smaller defect (a sealed-table
+    name compared against a day read on the other side of UTC midnight);
+    the larger one is that the gate a new file has to pass was the one
+    gate that could not see new files. Fixed on main: the scan takes
+    `git ls-files --cached --others --exclude-standard`, pinned by a test
+    that builds a repository with one tracked, one untracked and one
+    ignored module (red against the old command); the upkeep test reads
+    the sealed day from the catalog. The other `ls-files` readers in
+    `tests/` (lint scope, shell lint, the digest's unit drift) were read
+    and left: their subjects are what will SHIP, and an untracked file
+    does not. **Rule: a guard over "every file of kind K" is run when a
+    new K is about to be committed, so its file set is the working tree's
+    (minus ignored), never the index's -- and when a suite goes red only
+    AFTER a commit that it passed before, ask which test reads git.**
+
 267. **2026-12-03 04:19:15Z -- one read timeout on one page of the poly
     sweep's enumeration spent the day's slot** (class: #172's own -- a fault
     class a LOOP was taught to survive, with the code in front of the loop
