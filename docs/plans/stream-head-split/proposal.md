@@ -195,14 +195,70 @@ shadow's poll on the live daemon (bench 1.41-1.47 -> 0.16-0.50 s).
    again. Rows through the names grew by exactly what was flushed (840,000
    / 72,000 / 20,800), no view was left, and the 10-minute window 5 d back
    counts 3,823,894 as it did before the split.
-4. NOT BUILT: **the roll inside the daemon.** A weekly roll that stops the
-   daemon costs a reconnect of every shard for a rename, so the owner does
-   it: in `StreamStore.flush_outcome`'s own attach, under the flush lock,
-   after the flush's commit, when the head's oldest row is a week old --
-   `streamsplit.roll(conn)` as the function it already is. The same hook
-   can carry the first split (requested by a marker file the tool writes),
-   which would make step 2 of the live order a non-event. A failed roll
-   must not fail the flush that carried it.
+4. **BUILT 2026-12-03 (08:15Z run) on the branch: the owner keeps the
+   layout up.** `StreamStore._maintain_layout(conn)`, called in
+   `flush_outcome`'s own attach after the flush's rows are committed:
+   - **the first split, on request.** `python -m collector.streamsplit
+     --request-split` writes `<archive>.split-request` (no owner lock, no
+     DDL; refused on a file already split, and unless the tree the unit
+     starts from has `_maintain_layout` -- the marker would sit unread and
+     fire at whatever restart first brought that code). The next flush that
+     opens the file performs the split and consumes the request, whatever
+     came of it: a split that cannot be made is not retried inside every
+     15 s hold.
+   - **the roll**, when the head's oldest `book_events` row is
+     `HEAD_ROLL_AGE_S` = 7 d old. The question (one catalog read, one `min`
+     folded from the head's statistics) is asked at a boot's first flush and
+     then once per `LAYOUT_CHECK_S` = 1 h, not in all 5,760 holds a day.
+   - **a failure never reaches the flush.** The rows are committed before
+     the step runs; an exception escaping would restore the batch to the
+     buffer and write it twice. Everything is caught, the layout
+     transaction is rolled back whole (three tables or none) on the
+     connection itself, and the failure is the outcome's `layout` line.
+   The daemon journals `archive layout: ...` from the flusher and from the
+   shutdown drain. The DDL (`layout_split`, `layout_roll`) moved from the
+   tool into `hyxlab.streamstore` -- the kernel does not import the
+   collector -- and the tool imports it; `--status` prints a pending
+   request and the roll age.
+   **Rehearsed twice (08:49Z, 08:51Z; `~/scratch/tmp/split/upkeep.py`,
+   `upkeep1.out`, `upkeep2.out`; copy deleted)** on a reflink copy of
+   `hyxstream.Thu.duckdb` (20.08B book rows), ONE store instance standing
+   in for the daemon, the real flush (116,600 rows), 6G unit, stable venv:
+
+   | flush | hold | of it the layout DDL | written |
+   |---|---|---|---|
+   | unsplit, before | 1.63-2.04 s | -- | 140-159 MB |
+   | **the split's carrier** | 1.67-1.78 s | 0.01 s | 140-143 MB |
+   | split, after (3 + 3) | 1.06-1.40 s | -- | 41-67 MB |
+   | **the roll's carrier** | 1.13 s, 2.20 s | 0.01-0.04 s | 42-44 MB |
+   | rolled, after (3 + 3) | 1.09-1.67 s | -- | 42-45 MB |
+
+   The split costs the flush that carries it nothing measurable: its DDL
+   is 0.01 s, and the checkpoint that makes it durable is the one that
+   flush pays anyway (the first flush AFTER it wrote 67 MB once in one run,
+   44 in the other). By hand the same split is a separate attach of
+   1.23-1.38 s / 32-33 MB with the daemon stopped. The 2.20 s roll carrier
+   is a 0.81 s COMMIT of its own insert, before the roll ran; a plain flush
+   in the other run shows the same spike (0.29 s) -- the host was at 16% IO
+   stall with both sweeps running. Rows through the names grew by exactly
+   what ten flushes carried (1,050,000 / 90,000 / 26,000, both runs), the
+   10-minute window 5 d back was unchanged, and the by-hand `--unsplit`
+   inverted the owner-made layout (exit 0, 16.5 s, rows unchanged; the
+   flush after it 1.73-1.87 s again).
+   `tests/test_stream_head_split_upkeep.py`: 20 tests on real files; 27
+   mutants, 27 killed -- 2 only after a test was added (a flush carrying no
+   book row into a fresh head raised into a false `layout FAILED` line; the
+   rollback on the connection was indistinguishable from the close's).
+   **QA reads the archive, not the owner's word** (same run): `stream head
+   sealed on schedule` in the stream section fails when a split file's
+   head holds a `book_events` row older than the roll age plus 6 h. A
+   detector on the `layout FAILED` journal line would see the roll that
+   failed and miss the one that was never asked (a store that stopped
+   checking prints nothing -- the #98 mirror), so the reading is the file's
+   state against the cadence. It says `archive not split: no head to seal`
+   until the migration. Five tests, 8 mutants, 8 killed. A roll can also
+   ride the shutdown drain (it is a flush): 0.01-0.04 s of a 180 s stop
+   budget.
 5. **BUILT 2026-12-03 on the branch:** `tests/test_stream_fold_discipline.py`
    walks every SQL literal in the five source trees and fails on one that
    names a big table, aggregates, and carries no `recv_ts` comparison,
@@ -214,7 +270,8 @@ shadow's poll on the live daemon (bench 1.41-1.47 -> 0.16-0.50 s).
    through a placeholder -- and on the branch none.
 6. After the migration: `STREAMHOLD`'s `close`, `ARCHBURN`'s ratio and
    `SHADOWHOLD`'s s/poll are the three readings that say whether the
-   projection held.
+   projection held; a week later, QA's `stream head sealed on schedule`
+   and the stream journal's first `archive layout: rolled:` line.
 
 ## The order on the live file (not before the 12-10 read)
 
@@ -223,11 +280,14 @@ shadow's poll on the live daemon (bench 1.41-1.47 -> 0.16-0.50 s).
    (`daemon_imports intersect` names `hyxlab/streamstore.py` for both);
    read both restarts as any other. The file is still unsplit and nothing
    has changed for any reader.
-2. The split. With build step 4 done: request it and read the daemon's
-   line. Without it: `systemctl --user stop hyxlab-stream`, `--split` from
-   the stable worktree with its interpreter (1.2-1.4 s; a refusal names its
-   reason and writes nothing), `systemctl --user start hyxlab-stream` --
-   one more stop/start, ~15 s of gap rows.
+2. The split, with no stop (build step 4): from the stable worktree,
+   `python -m collector.streamsplit --request-split`, then read the stream
+   journal for `archive layout: split on request ...` within one flush
+   period (15 s) and `--status` for the parts. A `layout FAILED` line means
+   the file is as it was and the request is spent: read the error before
+   asking again. The by-hand path stays for a daemon that is down anyway:
+   stop, `--split` (1.2-1.4 s; a refusal names its reason and writes
+   nothing), start -- ~15 s of gap rows.
 3. Read the stream's next stats line (`flush_hold`, `flush_steps`: close
    ~1.07-1.2 s, commit ~0.04), then the digest's `STREAMHOLD`, `SHADOWHOLD`
    (s/poll ~0.25 expected) and `ARCHBURN` (about a third of x63).
