@@ -5789,7 +5789,7 @@ Format: what happened → root cause → error type → prevention tier
     printed nothing" off that filter before the transcripts said
     otherwise. The launcher's naming line is an `echo` from the main
     process, which the unit filter has always returned (the 11-27
-    `REFUSED` lines) -- and since 15:40Z the launcher says claude's last
+    `REFUSED` lines) -- and since 15:35Z the launcher says claude's last
     line itself on ANY non-zero exit it has no sentinel for (`[autoloop]
     claude exited N; its last line: ...`), so the next unnamed sentence
     cannot hide the same way.
