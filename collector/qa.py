@@ -23,7 +23,7 @@ import sys
 import time
 from collections.abc import Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -2869,8 +2869,9 @@ def qa_archive(hours: float, path: str = ARCHIVE, poly_cut: Sequence[BatchRun] =
     `poly_cut` is the poly sweep's ABORTED runs (`poly_cut_runs`), read from
     the journal by the caller BEFORE the hold: the universe tripwire leaves
     their partial stats groups out (mistakes #255)."""
-    global _archive_source_errors
+    global _archive_source_errors, _sweep_truncations
     _archive_source_errors = None
+    _sweep_truncations = None
     with _held_ro(path) as conn:
         now = datetime.now(UTC).replace(tzinfo=None)
         if not _reachable(conn, "main archive reachable", "archive", now):
@@ -2911,8 +2912,11 @@ def _archive_checks(
     # The collect cycle's own per-source account (mistakes #133). Read here,
     # inside the one hold, and JUDGED later by `qa_collect_source_errors`,
     # which runs journal-side and takes this map in preference to the scrape.
-    global _archive_source_errors
+    global _archive_source_errors, _sweep_truncations
     _archive_source_errors = read_archive_collect_source_errors(conn, now)
+    # The sweep's truncated frontiers, for the journal-side budget check's
+    # catch-up arm (`_catch_up_carried`): a few dozen rows of a small table.
+    _sweep_truncations = read_sweep_truncations(conn, now)
 
     # EXP-928 breadth is the FOURTH writer of this archive (measured
     # 2026-09-03) and the only exchange-wide quote history: the 5-min collect
@@ -5200,11 +5204,12 @@ class BatchRun:
     #: unreadable. Carried as text so the dataclass stays hashable/frozen and
     #: an archived journal line renders the same way forever.
     segments: str = ""
-    #: The done line's `markets` and `truncated` counts: how much the run
-    #: walked and how many series it left at their budget. None when the unit
-    #: prints neither or the line was unreadable -- never 0, which is a claim.
-    markets: int | None = None
+    #: What the run left unswept, from `sweep_log` (`run_backlog`): the series
+    #: it cut at their budget, and the close-time those frontiers still owed,
+    #: summed over them. None when the archive was not read or the unit keeps
+    #: no such log -- never 0, which is the claim that nothing was left.
     truncated: int | None = None
+    backlog_h: float | None = None
 
     @property
     def start(self) -> datetime:
@@ -5268,12 +5273,6 @@ def _segments_clause(done: dict) -> str:
         if isinstance(q, int | float) and isinstance(worst, int | float):
             parts.append(f"writer-lock queue {q:.1f} min (worst {worst:.1f} s)")
     return f" [{'; '.join(parts)}]" if parts else ""
-
-
-def _done_count(done: dict | None, key: str) -> int | None:
-    """An integer field of a done line; None when absent or not a count."""
-    v = (done or {}).get(key)
-    return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
 def _parse_done(text: str) -> dict | None:
@@ -5400,7 +5399,6 @@ def read_batch_runs(
         # every `Consumed`, so a done line can only ever describe the run
         # whose cgroup accounting follows it -- never ride on to the next.
         segments = ""
-        counts: tuple[int | None, int | None] = (None, None)
         # The open run's start and the newest record seen since: a boot
         # marker reached with a start still open is a run the HOST cut
         # (`_reset_cut`).
@@ -5417,7 +5415,7 @@ def read_batch_runs(
                 runs += _cgroupless_abort(timer, failed_at)
                 if boot and failed_at is None:
                     runs += _reset_cut(timer, started_at, last_at)
-                failed_at, segments, counts = None, "", (None, None)
+                failed_at, segments = None, ""
                 started_at = last_at = None if boot else _record_ts(line)
                 continue
             last_at = _record_ts(line) or last_at
@@ -5427,7 +5425,6 @@ def read_batch_runs(
             if d:
                 done = _parse_done(d.group(1))
                 segments = _segments_clause(done) if done else ""
-                counts = (_done_count(done, "markets"), _done_count(done, "truncated"))
                 continue
             m = _CONSUMED_RE.match(line)
             if not m or m.group(2) != service:
@@ -5435,7 +5432,6 @@ def read_batch_runs(
             ok, failed_at = failed_at is None, None
             started_at = None
             run_segments, segments = segments, ""
-            (run_markets, run_truncated), counts = counts, (None, None)
             try:
                 end = datetime.fromisoformat(m.group(1)).astimezone(UTC)
             except ValueError:
@@ -5443,19 +5439,67 @@ def read_batch_runs(
             secs = parse_systemd_duration(m.group(3))
             if secs is None:
                 continue
-            runs.append(
-                BatchRun(
-                    timer,
-                    end,
-                    secs / 3600.0,
-                    ok=ok,
-                    segments=run_segments,
-                    markets=run_markets,
-                    truncated=run_truncated,
-                )
-            )
+            runs.append(BatchRun(timer, end, secs / 3600.0, ok=ok, segments=run_segments))
         runs += _cgroupless_abort(timer, failed_at)
         out[timer] = runs
+    return out
+
+
+#: The unit whose runs write `sweep_log`: the Kalshi sweep alone (the poly
+#: sweep keeps `poly_sweep_log` and has no per-series budget to cut at).
+BACKLOG_UNIT = "hyxlab-sweep.timer"
+#: `sweep_log`'s truncated rows over the batch read, as (swept_at, hours the
+#: frontier was behind), set by the archive section inside its one hold and
+#: read by `qa_batch_run_budget`, which is journal-side and must not take the
+#: archive lock for itself. None until that section runs: an unread backlog.
+_sweep_truncations: list[tuple[datetime, float]] | None = None
+
+
+def read_sweep_truncations(conn, now: datetime) -> list[tuple[datetime, float]]:
+    """Every truncated `sweep_log` row the batch-run read can reach, as
+    (swept_at, lag hours). Lag is `swept_at - max_close` on the row itself, as
+    `qa_sweep_frontier` takes it; a repair pass moves no watermark and is not
+    a frontier reading."""
+    rows = conn.execute(
+        """
+        SELECT swept_at, max_close FROM sweep_log
+        WHERE status = 'truncated' AND max_close IS NOT NULL
+          AND swept_at > ? - INTERVAL (?) DAY
+          AND coalesce(note, '') NOT LIKE 'repair pass%'
+        ORDER BY swept_at
+        """,
+        [now, BATCH_RUN_LOOKBACK_DAYS + BATCH_RUN_CONTEXT_DAYS],
+    ).fetchall()
+    return [(at, (at - mc).total_seconds() / 3600.0) for at, mc in rows]
+
+
+def run_backlog(
+    run: BatchRun, truncations: list[tuple[datetime, float]] | None
+) -> tuple[int | None, float | None]:
+    """Pure: (series cut, hours owed between them) by the rows written inside
+    the run's own interval. (None, None) when the archive was not read; (0,
+    0.0) is a run that cut nothing. `sweep_log` is naive UTC, the run aware."""
+    if truncations is None:
+        return None, None
+    lo, hi = run.start.replace(tzinfo=None), run.end.replace(tzinfo=None)
+    lags = [lag for at, lag in truncations if lo <= at <= hi]
+    return len(lags), sum(lags)
+
+
+def with_backlog(
+    runs: dict[str, list[BatchRun] | None],
+    truncations: list[tuple[datetime, float]] | None,
+    unit: str = BACKLOG_UNIT,
+) -> dict[str, list[BatchRun] | None]:
+    """`runs` with each of `unit`'s runs carrying its `run_backlog`."""
+    if not runs.get(unit):
+        return runs
+    out = dict(runs)
+    out[unit] = [
+        replace(r, truncated=n, backlog_h=h)
+        for r in runs[unit] or []
+        for n, h in (run_backlog(r, truncations),)
+    ]
     return out
 
 
@@ -5519,31 +5563,34 @@ def _catch_up_carried(run: BatchRun, siblings: list[BatchRun]) -> BatchRun | Non
     per-series budgets say otherwise: a series past its budget is cut
     (`TRUNCATED ... resumes next run`) and the rest of its backlog is the NEXT
     run's work. Measured 2026-12-03: after the 11-30 and 12-01 aborts the
-    12-02 run walked 94,593 markets in 15.82 h and left 7 series truncated;
-    the 12-03 run, on its own slot after a run that exited 0, walked the
-    carried half -- five of the same series truncated again at 27-41 h of
-    frontier lag, each lag shorter than the day before -- and ran ~15 h. Neither
+    12-02 run walked 94,593 markets in 15.82 h and left 7 series truncated,
+    295 h of close-time behind between them; the 12-03 run, on its own slot
+    after a run that exited 0, walked the carried half and ran ~15 h. Neither
     arm had anything to point at, so the next QA would have filed a two-day
     outage's second day as a constant gone stale and failed on it for a week.
 
-    Certified only when all three hold, each read from the two done lines:
+    Certified only when all three hold:
       * the run before this one exited 0 and is ITSELF certified as carrying
         a backlog (an abort, a missed slot, or this arm again);
-      * it left at least one series truncated -- the backlog was not finished;
-      * this run walked FEWER markets than it did -- the backlog is shrinking.
-    The third is the bound. A budget the listings have outgrown walks the same
-    or more every day, so behind an abort it is excused for the one day its
-    walk falls from the catch-up's peak and is a stale budget from the next.
-    Whether each truncated frontier is closing is not this check's to say:
-    `kalshi sweep frontiers keep up with their series` reads the lag.
+      * it left a backlog -- `backlog_h` above zero: series cut at their
+        budget, by the hours their frontiers were behind;
+      * this run left LESS -- the backlog is shrinking.
+    The third is the bound, and it is why the measure is the frontier and not
+    the walk: while several series sit at their budget every run walks the
+    same budget-shaped total (12-02 94,593 markets, 12-03 ~91k with the same
+    seven series cut), so "walked fewer" is noise on a plateau, while the
+    hours owed fell 295 -> ~230. A budget the listings have outgrown is the
+    opposite reading: its truncated frontiers recede, the hours grow, and
+    nothing here excuses it. A backlog that could not be read (`None`: the
+    archive section did not run) certifies nothing.
     """
     prior = [r for r in siblings if r.end <= run.start]
     if not prior:
         return None
     last = max(prior, key=lambda r: r.end)
-    if not last.ok or not last.truncated or last.markets is None or run.markets is None:
+    if not last.ok or last.backlog_h is None or run.backlog_h is None:
         return None
-    if run.markets >= last.markets:
+    if last.backlog_h <= 0 or run.backlog_h >= last.backlog_h:
         return None
     return last if _catch_up_witness(last, siblings) is not None else None
 
@@ -5576,8 +5623,9 @@ def _catch_up_clause(run: BatchRun, siblings: list[BatchRun]) -> str:
         return ""
     return (
         f" — catch-up carried over: the run ending {last.end:%m-%d %H:%M}Z was itself a"
-        f" catch-up and left {last.truncated} series truncated; this one walked"
-        f" {run.markets:,} markets against its {last.markets:,}, not a stale budget"
+        f" catch-up and left {last.truncated} truncated series {last.backlog_h:.0f} h behind"
+        f" between them; this one left {run.truncated} series {run.backlog_h:.0f} h behind,"
+        " not a stale budget"
     )
 
 
@@ -5603,8 +5651,9 @@ def qa_batch_run_budget(
                          a missed slot late (`_catch_up_missed_slot`: the
                          host was off at the timer), or whose prior run was
                          such a catch-up and left series truncated while
-                         this one walked fewer markets (`_catch_up_carried`:
-                         the backlog's second day). FAIL on a NEW run,
+                         this one left fewer hours of them
+                         (`_catch_up_carried`: the backlog's second day,
+                         read from `sweep_log`). FAIL on a NEW run,
                          WATCH on one already reported: `_catch_up_abort` has
                          already certified the constant is NOT stale, so
                          neither of those repairs applies and a permanent FAIL
@@ -5624,7 +5673,8 @@ def qa_batch_run_budget(
     """
     now = now or datetime.now(UTC)
     name = "batch units within measured run budget"
-    runs = read_batch_runs(now=now) if runs is None else runs
+    if runs is None:
+        runs = with_backlog(read_batch_runs(now=now), _sweep_truncations)
     # `siblings` keeps the context read for catch-up attribution; every count,
     # verdict and key below is over the lookback only.
     siblings = {u: r for u, r in runs.items() if r}

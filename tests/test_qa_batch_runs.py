@@ -922,23 +922,26 @@ def test_a_boot_marker_after_a_run_that_closed_cuts_nothing(monkeypatch):
 #
 # The sweep's per-series budgets cut a series that is too far behind and leave
 # the rest for the next run, so a two-day outage is more than one long run.
-# Walls and counts are the journal's: the 12-01 abort, the 12-02 catch-up
-# (94,593 markets, 7 series truncated), and the run after it on its own slot.
+# Walls are the journal's and the backlog is `sweep_log`'s: the 12-01 abort,
+# the 12-02 catch-up (7 series cut, 294.8 h of close-time behind between
+# them), and the run after it on its own slot.
 
 
-def _counted(end, wall_h, markets, truncated, ok=True):
-    return BatchRun("hyxlab-sweep.timer", end, wall_h, ok=ok, markets=markets, truncated=truncated)
+def _left(end, wall_h, truncated, backlog_h, ok=True):
+    return BatchRun(
+        "hyxlab-sweep.timer", end, wall_h, ok=ok, truncated=truncated, backlog_h=backlog_h
+    )
 
 
 ABORT_12_01 = BatchRun(
     "hyxlab-sweep.timer", datetime(2026, 12, 1, 15, 31, tzinfo=UTC), 9.35, ok=False
 )
-CATCH_UP_12_02 = _counted(datetime(2026, 12, 2, 21, 58, tzinfo=UTC), 15.82, 94593, 7)
+CATCH_UP_12_02 = _left(datetime(2026, 12, 2, 21, 58, tzinfo=UTC), 15.82, 7, 294.8)
 QA_12_04 = datetime(2026, 12, 4, 10, 0, tzinfo=UTC)
 
 
-def _second_day(markets=84011, truncated=5, wall_h=14.9):
-    return _counted(datetime(2026, 12, 3, 21, 4, tzinfo=UTC), wall_h, markets, truncated)
+def _second_day(truncated=7, backlog_h=229.6, wall_h=15.5):
+    return _left(datetime(2026, 12, 3, 21, 40, tzinfo=UTC), wall_h, truncated, backlog_h)
 
 
 def test_the_second_day_of_a_backlog_is_a_catch_up_carried_over(capsys):
@@ -946,30 +949,44 @@ def test_the_second_day_of_a_backlog_is_a_catch_up_carried_over(capsys):
     assert _run(runs, now=QA_12_04)[0] == {"batch units within measured run budget"}
     out = capsys.readouterr().out
     assert (
-        "hyxlab-sweep.timer ran 14.90h (budget 12.5h), 12-03 06:10Z -> 12-03 21:04Z — catch-up "
-        "carried over: the run ending 12-02 21:58Z was itself a catch-up and left 7 series "
-        "truncated; this one walked 84,011 markets against its 94,593, not a stale budget"
+        "hyxlab-sweep.timer ran 15.50h (budget 12.5h), 12-03 06:10Z -> 12-03 21:40Z — catch-up "
+        "carried over: the run ending 12-02 21:58Z was itself a catch-up and left 7 truncated "
+        "series 295 h behind between them; this one left 7 series 230 h behind, not a stale "
+        "budget"
     ) in out
     assert "catch-up after the 12-01 15:31Z abort" in out  # the first day keeps its own witness
 
     assert not _run(runs, now=QA_12_04)[0]  # reported once, then a WATCH
     out = capsys.readouterr().out
-    assert "WATCH" in out and "14.90h" in out and "catch-up carried over" in out
+    assert "WATCH" in out and "15.50h" in out and "catch-up carried over" in out
 
 
-def test_a_walk_that_did_not_shrink_behind_a_catch_up_is_a_stale_budget(capsys):
-    """The bound: a budget the listings outgrew walks as much the next day."""
-    for markets in (94593, 101000):
-        runs = {"hyxlab-sweep.timer": [ABORT_12_01, CATCH_UP_12_02, _second_day(markets)]}
+def test_a_backlog_that_did_not_shrink_behind_a_catch_up_is_a_stale_budget(capsys):
+    """The bound: a budget the listings outgrew leaves as much or more owed."""
+    for backlog_h in (294.8, 340.0):
+        runs = {"hyxlab-sweep.timer": [ABORT_12_01, CATCH_UP_12_02, _second_day(7, backlog_h)]}
         _run(runs, now=QA_12_04)
         capsys.readouterr()
         assert _run(runs, now=QA_12_04)[0] == {"batch units within measured run budget"}
         assert "carried over" not in capsys.readouterr().out
 
 
-def test_a_catch_up_that_truncated_nothing_carried_nothing(capsys):
-    done = _counted(CATCH_UP_12_02.end, 15.82, 94593, 0)
-    runs = {"hyxlab-sweep.timer": [ABORT_12_01, done, _second_day()]}
+def test_the_same_series_count_with_fewer_hours_owed_is_still_a_shrinking_backlog():
+    """12-03 as it happened: seven series cut on both days. A count of
+    truncated series, or of markets walked, sits on a plateau while several
+    series are at their budget; the hours are what fall."""
+    second = _second_day(truncated=7, backlog_h=229.6)
+    assert qa._catch_up_carried(second, [ABORT_12_01, CATCH_UP_12_02, second]) is CATCH_UP_12_02
+
+
+def test_the_last_day_of_a_catch_up_leaves_nothing_and_is_still_carried():
+    done = _second_day(truncated=0, backlog_h=0.0, wall_h=13.0)
+    assert qa._catch_up_carried(done, [ABORT_12_01, CATCH_UP_12_02, done]) is CATCH_UP_12_02
+
+
+def test_a_catch_up_that_left_nothing_carried_nothing(capsys):
+    done = _left(CATCH_UP_12_02.end, 15.82, 0, 0.0)
+    runs = {"hyxlab-sweep.timer": [ABORT_12_01, done, _second_day(0, 0.0)]}
     _run(runs, now=QA_12_04)
     assert _run(runs, now=QA_12_04)[0] == {"batch units within measured run budget"}
     assert "carried over" not in capsys.readouterr().out
@@ -978,7 +995,7 @@ def test_a_catch_up_that_truncated_nothing_carried_nothing(capsys):
 def test_truncation_on_an_ordinary_day_certifies_nothing(capsys):
     """A series at its budget every day (KXSOLE through 11-26) is not a backlog
     witness: the run before the breach has to be a catch-up itself."""
-    ordinary = _counted(datetime(2026, 12, 2, 17, 30, tzinfo=UTC), 11.3, 94593, 7)
+    ordinary = _left(datetime(2026, 12, 2, 17, 30, tzinfo=UTC), 11.3, 7, 294.8)
     runs = {"hyxlab-sweep.timer": [ordinary, _second_day()]}
     assert qa._catch_up_carried(runs["hyxlab-sweep.timer"][1], runs["hyxlab-sweep.timer"]) is None
     _run(runs, now=QA_12_04)
@@ -986,85 +1003,212 @@ def test_truncation_on_an_ordinary_day_certifies_nothing(capsys):
     assert "catch-up" not in capsys.readouterr().out
 
 
-def test_a_backlog_is_carried_run_to_run_only_while_the_walk_keeps_falling():
-    third = _counted(datetime(2026, 12, 4, 19, 40, tzinfo=UTC), 13.5, 76500, 3)
+def test_a_backlog_is_carried_run_to_run_only_while_it_keeps_falling():
+    third = _left(datetime(2026, 12, 4, 19, 40, tzinfo=UTC), 13.5, 5, 160.0)
     chain = [ABORT_12_01, CATCH_UP_12_02, _second_day(), third]
     assert qa._catch_up_carried(third, chain) is chain[2]
     assert qa._catch_up_witness(third, chain) is chain[2]
-    plateau = _counted(third.end, 13.5, 84011, 3)
-    assert qa._catch_up_witness(plateau, [*chain[:3], plateau]) is None
+    stalled = _left(third.end, 13.5, 5, 229.6)
+    assert qa._catch_up_witness(stalled, [*chain[:3], stalled]) is None
     # the chain needs its root in the read: without the abort nothing is certified
     assert qa._catch_up_witness(third, chain[1:]) is None
 
 
-def test_a_run_whose_done_line_counted_nothing_is_not_certified():
-    """`None` is an unread count, never a zero walked or a zero truncated."""
+def test_an_unread_backlog_certifies_nothing():
+    """`None` is the archive section not having run -- never zero hours owed."""
     second = _second_day()
     for prior in (
         BatchRun("hyxlab-sweep.timer", CATCH_UP_12_02.end, 15.82),
-        _counted(CATCH_UP_12_02.end, 15.82, None, 7),
-        _counted(CATCH_UP_12_02.end, 15.82, 94593, None),
+        _left(CATCH_UP_12_02.end, 15.82, 7, None),
     ):
         assert qa._catch_up_carried(second, [ABORT_12_01, prior, second]) is None
-    unread = _second_day(markets=None)
+    unread = _second_day(backlog_h=None)
     assert qa._catch_up_carried(unread, [ABORT_12_01, CATCH_UP_12_02, unread]) is None
 
 
 def test_the_run_straight_after_an_abort_keeps_the_aborts_clause():
     """Order of the arms: the abort is the nearer witness when both could speak."""
-    rerun = _counted(datetime(2026, 12, 2, 21, 58, tzinfo=UTC), 15.82, 94593, 7)
+    rerun = _left(datetime(2026, 12, 2, 21, 58, tzinfo=UTC), 15.82, 7, 294.8)
     assert qa._catch_up_carried(rerun, [ABORT_12_01, rerun]) is None
-    # an abort that printed a done line with counts is still not a run that
-    # "left series truncated": what it left is everything
-    # (itself behind an abort, so it would pass as a certified carrier if its
-    # exit were not read)
+    assert "after the 12-01 15:31Z abort" in qa._catch_up_clause(rerun, [ABORT_12_01, rerun])
+    # an abort that cut series before it died is still not a run that "left a
+    # backlog": what it left is everything (itself behind an abort, so it would
+    # pass as a certified carrier if its exit were not read)
     earlier = BatchRun(
         "hyxlab-sweep.timer", datetime(2026, 11, 30, 6, 18, tzinfo=UTC), 0.15, ok=False
     )
-    counted_abort = _counted(ABORT_12_01.end, 9.35, 99999, 3, ok=False)
-    assert qa._catch_up_witness(counted_abort, [earlier, counted_abort]) is earlier
-    assert qa._catch_up_carried(rerun, [earlier, counted_abort, rerun]) is None
-    assert "after the 12-01 15:31Z abort" in qa._catch_up_clause(rerun, [ABORT_12_01, rerun])
+    cut_abort = _left(ABORT_12_01.end, 9.35, 3, 400.0, ok=False)
+    assert qa._catch_up_witness(cut_abort, [earlier, cut_abort]) is earlier
+    assert qa._catch_up_carried(rerun, [earlier, cut_abort, rerun]) is None
 
 
 def test_the_carried_clause_moves_with_each_number_it_prints():
     second = _second_day()
     base = qa._catch_up_clause(second, [ABORT_12_01, CATCH_UP_12_02, second])
     variants = [
-        (_second_day(markets=84012), CATCH_UP_12_02),
-        (second, _counted(CATCH_UP_12_02.end, 15.82, 94594, 7)),
-        (second, _counted(CATCH_UP_12_02.end, 15.82, 94593, 6)),
-        (second, _counted(CATCH_UP_12_02.end - timedelta(minutes=1), 15.82, 94593, 7)),
+        (_second_day(backlog_h=228.0), CATCH_UP_12_02),
+        (_second_day(truncated=6), CATCH_UP_12_02),
+        (second, _left(CATCH_UP_12_02.end, 15.82, 7, 296.0)),
+        (second, _left(CATCH_UP_12_02.end, 15.82, 6, 294.8)),
+        (second, _left(CATCH_UP_12_02.end - timedelta(minutes=1), 15.82, 7, 294.8)),
     ]
     for run, prior in variants:
         assert qa._catch_up_clause(run, [ABORT_12_01, prior, run]) not in ("", base)
 
 
-def test_the_done_lines_counts_are_read_onto_the_run(monkeypatch):
-    monkeypatch.setattr(qa, "_journal", _sweep_journal(KALSHI_10_20_LINES))
-    (run,) = qa.read_batch_runs(now=datetime(2026, 10, 21, 10, 0, tzinfo=UTC))["hyxlab-sweep.timer"]
-    assert (run.markets, run.truncated) == (68689, 2)
-    # a second run with no done line of its own inherits neither count
-    second = (
-        "2026-10-21T19:00:00+00:00 hyz systemd[758]: hyxlab-sweep.service: Consumed 1h "
-        "CPU time over 12h 0min 0.000s wall clock time, 6G memory peak.\n"
+# `sweep_log` as it stood 2026-12-03 20:18Z for the two runs (naive UTC, as the
+# table keeps it): swept_at, max_close. KXXRP/KXXRPD had not been reached on
+# the second day when it was read.
+SWEEP_LOG_TRUNCATED = [
+    ("2026-12-01 08:55", "2026-12-01 07:00"),  # inside the ABORTED 12-01 run
+    ("2026-12-02 12:46", "2026-11-30 22:00"),  # KXETHD
+    ("2026-12-02 15:00", "2026-11-30 21:00"),  # KXNASDAQ100U
+    ("2026-12-02 16:24", "2026-12-01 10:00"),  # KXPLATINUMH
+    ("2026-12-02 18:16", "2026-11-30 16:00"),  # KXSOLD
+    ("2026-12-02 19:15", "2026-11-30 17:00"),  # KXSOLE
+    ("2026-12-02 21:14", "2026-12-01 04:00"),  # KXXRP
+    ("2026-12-02 21:48", "2026-12-01 04:00"),  # KXXRPD
+    ("2026-12-03 13:09", "2026-12-02 05:00"),
+    ("2026-12-03 14:25", "2026-12-01 21:00"),
+    ("2026-12-03 15:23", "2026-12-02 12:00"),
+    ("2026-12-03 16:59", "2026-12-02 03:00"),
+    ("2026-12-03 18:10", "2026-12-02 04:00"),
+]
+
+
+def _truncations():
+    out = []
+    for at, mc in SWEEP_LOG_TRUNCATED:
+        a, m = datetime.fromisoformat(at), datetime.fromisoformat(mc)
+        out.append((a, (a - m).total_seconds() / 3600.0))
+    return out
+
+
+def test_a_runs_backlog_is_the_rows_cut_inside_its_own_interval():
+    first = BatchRun("hyxlab-sweep.timer", datetime(2026, 12, 2, 21, 58, 59, tzinfo=UTC), 15.816)
+    n, hours = qa.run_backlog(first, _truncations())
+    assert n == 7
+    # 38.77 + 42.00 + 30.40 + 50.27 + 50.25 + 41.23 + 41.80
+    assert hours == pytest.approx(294.72, abs=0.01)
+    second = BatchRun("hyxlab-sweep.timer", datetime(2026, 12, 3, 20, 18, tzinfo=UTC), 14.13)
+    n, hours = qa.run_backlog(second, _truncations())
+    # 32.15 + 41.42 + 27.38 + 37.98 + 38.17
+    assert (n, round(hours, 1)) == (5, 177.1)
+    # a run that cut nothing left nothing; an unread archive left an unknown
+    quiet = BatchRun("hyxlab-sweep.timer", datetime(2026, 11, 27, 15, 48, tzinfo=UTC), 9.65)
+    assert qa.run_backlog(quiet, _truncations()) == (0, 0.0)
+    assert qa.run_backlog(first, None) == (None, None)
+
+
+def test_the_interval_is_closed_at_both_ends_and_exact():
+    run = BatchRun("hyxlab-sweep.timer", datetime(2026, 12, 2, 20, 0, tzinfo=UTC), 2.0)
+    rows = [
+        (datetime(2026, 12, 2, 17, 59, 59), 1.0),
+        (datetime(2026, 12, 2, 18, 0, 0), 2.0),
+        (datetime(2026, 12, 2, 20, 0, 0), 4.0),
+        (datetime(2026, 12, 2, 20, 0, 1), 8.0),
+    ]
+    assert qa.run_backlog(run, rows) == (2, 6.0)
+
+
+def test_only_the_kalshi_sweeps_runs_carry_a_backlog():
+    sweep = BatchRun("hyxlab-sweep.timer", datetime(2026, 12, 2, 21, 58, 59, tzinfo=UTC), 15.816)
+    poly = BatchRun("hyxlab-poly-sweep.timer", datetime(2026, 12, 2, 12, 46, tzinfo=UTC), 8.5)
+    runs = {"hyxlab-sweep.timer": [sweep], "hyxlab-poly-sweep.timer": [poly], "x.timer": None}
+    out = qa.with_backlog(runs, _truncations())
+    assert out["hyxlab-sweep.timer"][0].truncated == 7
+    assert out["hyxlab-sweep.timer"][0].backlog_h == pytest.approx(294.72, abs=0.01)
+    assert out["hyxlab-poly-sweep.timer"] == [poly] and out["x.timer"] is None
+    unread = qa.with_backlog(runs, None)
+    assert unread["hyxlab-sweep.timer"][0].backlog_h is None
+    assert qa.with_backlog({"hyxlab-sweep.timer": None}, []) == {"hyxlab-sweep.timer": None}
+
+
+def _sweep_log_conn(rows):
+    import duckdb
+
+    conn = duckdb.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE sweep_log (series VARCHAR, swept_at TIMESTAMP, min_close TIMESTAMP, "
+        "max_close TIMESTAMP, n_markets INTEGER, n_candles INTEGER, status VARCHAR, note VARCHAR)"
     )
-    monkeypatch.setattr(qa, "_journal", _sweep_journal(KALSHI_10_20_LINES + second))
-    runs = qa.read_batch_runs(now=datetime(2026, 10, 22, 10, 0, tzinfo=UTC))["hyxlab-sweep.timer"]
-    assert [(r.markets, r.truncated) for r in runs] == [(68689, 2), (None, None)]
+    conn.executemany("INSERT INTO sweep_log VALUES (?, ?, NULL, ?, 0, 0, ?, ?)", rows)
+    return conn
 
 
-@pytest.mark.parametrize(
-    "done,want",
-    [
-        ({"truncated": 7}, 7),
-        ({"truncated": 0}, 0),
-        ({"truncated": True}, None),  # a flag is not a count
-        ({"truncated": "7"}, None),
-        ({"truncated": 7.0}, None),
-        ({}, None),
-        (None, None),
-    ],
-)
-def test_a_done_field_is_a_count_only_when_it_is_an_integer(done, want):
-    assert qa._done_count(done, "truncated") == want
+def test_truncations_are_read_from_the_log_without_repairs_or_other_statuses():
+    now = datetime(2026, 12, 4, 10, 0)
+    conn = _sweep_log_conn(
+        [
+            ("KXSOLD", "2026-12-02 18:16", "2026-11-30 16:00", "truncated", "budget 8000 markets"),
+            ("KXETH", "2026-12-02 11:19", "2026-12-02 10:00", "ok", None),
+            ("KXSOLE", "2026-12-02 19:15", "2026-11-30 17:00", "truncated", None),
+            ("KXBTC", "2026-12-02 09:00", "2026-11-30 09:00", "truncated", "repair pass (x)"),
+            ("KXERR", "2026-12-02 09:30", None, "truncated", None),
+            ("KXOLD", "2026-11-20 09:30", "2026-11-18 09:30", "truncated", None),
+        ]
+    )
+    got = qa.read_sweep_truncations(conn, now)
+    assert got == [
+        (datetime(2026, 12, 2, 18, 16), pytest.approx(50.267, abs=0.001)),
+        (datetime(2026, 12, 2, 19, 15), pytest.approx(50.25)),
+    ]
+    # the reach is the batch read's own: lookback plus the context days
+    edge = now - timedelta(days=qa.BATCH_RUN_LOOKBACK_DAYS + qa.BATCH_RUN_CONTEXT_DAYS)
+    conn = _sweep_log_conn(
+        [
+            ("A", edge + timedelta(minutes=1), edge - timedelta(hours=5), "truncated", None),
+            ("B", edge - timedelta(minutes=1), edge - timedelta(hours=5), "truncated", None),
+        ]
+    )
+    assert [at for at, _ in qa.read_sweep_truncations(conn, now)] == [edge + timedelta(minutes=1)]
+
+
+def test_the_check_reads_the_backlog_the_archive_section_left(monkeypatch, capsys):
+    """End to end on the journal path: `qa_batch_run_budget()` with no runs
+    passed reads the journal and takes the backlog the archive section read
+    inside its hold; with that section not run, the same journal is a stale
+    budget."""
+    journal = (
+        "2026-12-01T15:31:00+00:00 hyz systemd[758]: hyxlab-sweep.service: Failed with result "
+        "'exit-code'.\n"
+        "2026-12-01T15:31:00+00:00 hyz systemd[758]: hyxlab-sweep.service: Consumed 28min "
+        "1.276s CPU time over 9h 21min 971ms wall clock time, 4G memory peak.\n"
+        "2026-12-02T06:10:00+00:00 hyz systemd[758]: Starting hyxlab daily incremental sweep...\n"
+        "2026-12-02T21:58:59+00:00 hyz systemd[758]: hyxlab-sweep.service: Consumed 1h 3min "
+        "31.612s CPU time over 15h 48min 58.854s wall clock time, 4G memory peak.\n"
+        "2026-12-03T06:10:00+00:00 hyz systemd[758]: Starting hyxlab daily incremental sweep...\n"
+        "2026-12-03T20:18:00+00:00 hyz systemd[758]: hyxlab-sweep.service: Consumed 1h 1min "
+        "CPU time over 14h 8min 0.000s wall clock time, 4G memory peak.\n"
+    )
+    monkeypatch.setattr(qa, "_journal", _sweep_journal(journal))
+    monkeypatch.setattr(qa, "_sweep_truncations", _truncations())
+    assert _run(None, now=QA_12_04)[0] == {"batch units within measured run budget"}
+    out = capsys.readouterr().out
+    assert (
+        "catch-up carried over: the run ending 12-02 21:58Z was itself a catch-up and left 7 "
+        "truncated series 295 h behind between them; this one left 5 series 177 h behind"
+    ) in out
+    assert not _run(None, now=QA_12_04)[0]
+    capsys.readouterr()
+
+    qa.STATE.unlink()
+    monkeypatch.setattr(qa, "_sweep_truncations", None)
+    _run(None, now=QA_12_04)
+    capsys.readouterr()
+    assert _run(None, now=QA_12_04)[0] == {"batch units within measured run budget"}
+    assert "carried over" not in capsys.readouterr().out
+
+
+def test_the_archive_section_clears_and_then_sets_the_backlog(monkeypatch):
+    """A stale reading from an earlier call must not survive an unreachable
+    archive: `qa_archive` resets it before the hold, and `_archive_checks`
+    is the only writer (read from the source: the section needs a full
+    archive to run)."""
+    import inspect
+
+    section = inspect.getsource(qa.qa_archive)
+    assert section.index("_sweep_truncations = None") < section.index("with _held_ro(path)")
+    assert "_sweep_truncations = read_sweep_truncations(conn, now)" in inspect.getsource(
+        qa._archive_checks
+    )

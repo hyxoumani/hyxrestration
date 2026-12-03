@@ -5699,16 +5699,27 @@ Format: what happened → root cause → error type → prevention tier
     budget check had no arm for it: replayed for the 12-04 10:00Z run it
     printed the 12-03 run with no clause, a stale-budget FAIL for seven
     days. Fix: `_catch_up_carried` -- the run before the breach exited 0,
-    is ITSELF a certified catch-up, left at least one series truncated,
-    and this run walked FEWER markets than it did (`markets`/`truncated`
-    off the two done lines, now on `BatchRun`; None is unread, never 0).
-    The third condition is the bound: a budget the listings outgrew walks
-    as much or more the next day, so behind an abort it is excused for one
-    day and stale from the next. 10 of 10 mutants killed; replayed on the
-    real journal the 12-03 stand-in prints `catch-up carried over: the run
-    ending 12-02 21:58Z was itself a catch-up and left 7 series truncated;
-    this one walked 84,893 markets against its 94,593`, FAIL once, WATCH
-    after. **And the test that printed the budget found this:**
+    is ITSELF a certified catch-up, left a backlog, and this run left
+    LESS. The backlog is `sweep_log`'s: the frontier lag of each series a
+    run cut, summed (`run_backlog`; read inside QA's existing archive
+    hold, 0.12 s, and handed to the journal-side check; None is unread,
+    never 0). **The first cut of this fix, shipped 20:44Z as b0832cd,
+    measured the wrong thing and lasted forty minutes:** it compared
+    MARKETS WALKED off the two done lines, and while several series sit
+    at their budget every run walks the same budget-shaped total (12-02
+    94,593; 12-03 heading for ~91k with the same seven series cut), so
+    "walked fewer" was a coin flip for the 12-04 run on day-to-day noise
+    of +-5k. The hours owed are what fall: 294.8 h on 12-02, 177.1 h over
+    the five series reached by 20:48Z on 12-03. And a budget the listings
+    outgrew is the opposite reading -- its frontiers recede, the hours
+    grow -- so the bound no longer needs an argument about walks. 19 of
+    19 mutants killed; replayed on the real journal and the live log the
+    12-03 run prints `catch-up carried over: the run ending 12-02 21:58Z
+    was itself a catch-up and left 7 truncated series 295 h behind between
+    them; this one left ...`, FAIL once, WATCH after, where the old code
+    printed no clause and FAIL on three readings of three. No earlier run
+    in the 9-day read changes label.
+    **And the test that printed the budget found this:**
     `test_the_2026_08_03_sweep_breaches_the_budget_it_was_written_against`
     set the constant to 8.0 and put it back in a `finally` as the literal
     10.5 -- the budget of the day the test was written. The constant moved
@@ -5720,7 +5731,9 @@ Format: what happened → root cause → error type → prevention tier
     plus 1.5 h) and a test compares the live dict with the module's own
     source after them. Rule: **an excuse written for one run of a
     recovery has to say what ends the recovery -- and when a budget cuts
-    the work, it is not this run. A test that changes a module constant
+    the work, it is not this run. Measure "recovering" in the quantity
+    the budget does NOT shape: a count the cap itself sets is flat for
+    as long as the cap binds. A test that changes a module constant
     restores the OBJECT it found (`monkeypatch`), never a value it
     remembers: a remembered value is right until the constant is
     re-measured, which is the day the test starts lying about it.**
