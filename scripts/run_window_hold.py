@@ -27,12 +27,18 @@ Journal only; nothing is attached. Registered use: docs/wiki/status.md,
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import statistics
 import subprocess
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
+
+# `python scripts/run_window_hold.py` puts scripts/ on sys.path, not the repo.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from hyxlab.journalscope import user_scope  # noqa: E402
 
 STREAM_UNIT = "hyxlab-stream.service"
 #: The stream daemon's stats cadence: a line's stamp closes this much time.
@@ -163,7 +169,16 @@ def summary_line(readings: list[Reading], unmeasured: int) -> str:
 def _journal(since: str, args: list[str]) -> list[str]:
     # `--since` parses a bare stamp in the box's LOCAL zone (ops.md): suffix it.
     proc = subprocess.run(
-        ["journalctl", "--no-pager", "--utc", "-o", "short-iso", "--since", f"{since} UTC", *args],
+        [
+            "journalctl",
+            "--no-pager",
+            "--utc",
+            "-o",
+            "short-iso",
+            "--since",
+            f"{since} UTC",
+            *user_scope(args),
+        ],
         capture_output=True,
         text=True,
         timeout=300,
@@ -179,16 +194,11 @@ def main() -> None:
     ap.add_argument("--since", required=True, help='UTC, e.g. "2026-11-22 00:00"')
     ap.add_argument("--until-start-of", metavar="UNIT", help="clip each run at UNIT's start")
     args = ap.parse_args()
-    periods = parse_periods(
-        _journal(args.since, [f"--user-unit={STREAM_UNIT}", "--grep=flush_hold="])
-    )
+    periods = parse_periods(_journal(args.since, ["-u", STREAM_UNIT, "--grep=flush_hold="]))
     wanted = set(args.units) | ({args.until_start_of} if args.until_start_of else set())
+    # No unit named: `user_scope` pins the read to this uid, every unit's lines.
     runs = parse_runs(
-        _journal(
-            args.since,
-            [f"_UID={os.getuid()}", r"--grep=\.service: Consumed .* wall clock time"],
-        ),
-        wanted,
+        _journal(args.since, [r"--grep=\.service: Consumed .* wall clock time"]), wanted
     )
     print(f"[run-window-hold] {len(periods)} stats period(s) since {args.since}Z")
     for unit in args.units:
