@@ -56,12 +56,43 @@ markets/candles are unrecoverable. Streams are unrecoverable everywhere.
   a read every 2 s for 50 s from a fresh session saw `remaining` 550 on a
   quiet second and 540, 545, 522, 483, 481 on others -- other processes'
   draws, the three lowest at 20:56:57-20:57:03Z, the `*:2/5` breadth tick.
-  (540 is a 10-cost request by someone: which endpoint costs 10 was not
-  probed.) That is #146's "one host bucket closing" seen from the inside,
+  (540 is NOT a 10-cost request, as this page said for half an hour: a
+  deficit decays at 200 a second, so it is someone's 50 taken ~0.2 s
+  earlier.) That is #146's "one host bucket closing" seen from the inside,
   and it makes `x-ratelimit-remaining` on any costed response a reading
-  of the HOST's bucket, not of the caller's own use -- no collector
-  records it yet. The 429s themselves still carry no header
+  of the HOST's bucket, not of the caller's own use. The Kalshi sweep
+  records it since 12-04 (`sweep.BucketGauge`, a response hook on the
+  run's session: `bucket` on the done line, `bucket min N mean N of 600
+  over N (N under 100, N refused)` on each progress line); the 5-minute
+  collector does not yet -- its hook belongs in `kalshi.py`, which the
+  stream daemon imports. The 429s themselves still carry no header
   (`data/rate_limit_headers.jsonl` rule unchanged).
+- **`/markets` draws the SAME bucket and does not say so (probed
+  21:10-21:14Z 12-04).** Method: a costed request (`/markets/trades`,
+  50) before and after the request under test, from a full bucket; the
+  second reading's shortfall against the 200/s refill is what the middle
+  request took (a 60-80 ms sleep in its place reads 0-1, 14 of 16; the
+  rest 10-11, another tenant's draw mostly refilled). Ten DISTINCT
+  `/markets?series_ticker=X&status=settled` queries: 50, 90, 71, 70, 81,
+  70, 1, 70, 61, 60. One such query REPEATED eight times: 51, then 10,
+  10, 11, 0, 11, 11, 10. Distinct `status=open` queries: 50-61 on 3 of
+  10 and 0-11 on the rest; one repeated: 50, then ~1. So a listing the
+  venue has not just served costs about what a candlesticks request
+  does, a repeat costs ~10 or nothing (a cache, presumably -- and other
+  clients asking the same open listings would explain the cheap distinct
+  ones; not tested), and none of it appears in a header. `/events` says
+  50 and takes 50-100. `/series/{s}` and `/exchange/status`: no header,
+  no draw. `/markets/{t}/orderbook` says `cost: 10` of a `limit: 600` and
+  took nothing measurable from this bucket in 4 reps (0, 1, 20, 0).
+  **This is why the collector is refused under the sweep (#125, #146):**
+  on 12-04 the sweep spent 11Z, 15Z and 16Z inside one ladder series --
+  no `/markets` request of its own, 27-36 candlestick 429s an hour --
+  and the collector took 19, 18 and 20 x 429 in those hours, every one
+  on `/markets`; 2 an hour at 04Z and 05Z with the sweep idle, 5 at 19Z
+  (the sweep ended 19:13Z), 7 at 20Z under the rehearsal's per-market
+  arm. One bucket of 200 a second, the sweep's candles at ~115 and the
+  collector's cycle at 0.35 s a request (~143 when every listing is a
+  fresh one): 258 against 200 drains 600 in about ten seconds of overlap.
 - **Two retry budgets, and they are not the same failure.** A 429 is a
   RESPONSE (`kalshi._get_with_429_retry`, status-code branch, Retry-After
   honoured, 4 tries). A `ReadTimeout`/`ConnectionError` raises before any

@@ -1480,6 +1480,26 @@ as unreadable; neither is a zero. First live read 2026-10-28 08:50Z:
   untraded skip (#179 gave up quote-only candles to save 65 min a day
   that is now under a minute). `sweep.BATCH_CANDLES = False` is the way
   back.
+  **The sweep also reads the venue's rate-limit bucket now (same day,
+  `sweep.BucketGauge`; the bucket itself is in venues.md):** the done
+  line's `bucket` is `{n, min, mean, under_100, under_300, refused,
+  no_header}` over every response of the run's session, and each
+  progress line ends `bucket min N mean N of 600 over N (N under 100, N
+  refused)` for the stretch since the line before -- the level of the
+  HOST's bucket just after one of our requests, so `under_100` counts
+  the moments the next request from anyone on the box, the collector's
+  `/markets` included, was about to be refused. First live reading
+  (21:17Z, scratch): a ladder window `min 506 mean 548`, then a weather
+  series across the `*:2/5` breadth tick `min 37 mean 306`. What the
+  batch does NOT change is the sweep's request RATE inside its hours
+  (tapes run back to back at the same 0.35 s pause), so the collector's
+  429s per sweep-hour should stay at 17-40; the sweep's hours fall from
+  ~13 to ~5, so the collector's day should fall from 395 (12-04) to
+  about 150-200 (5 h x ~25 + 19 h x ~3). The lever that reading opens,
+  not built: a sweep that waits while `remaining` is low yields the
+  bucket to the 5-minute cycle it cannot backfill, and may run faster
+  than 0.35 s when the bucket is full -- thresholds from the first
+  runs' tags, not from a guess.
 - **A healthy sweep's wall is the venue's OPEN-MARKET COUNT, not drift
   (measured 2026-10-15 over 14 healthy runs 09-27..10-14):**
   `wall_min = 97 + 8.4 x (markets / 1000)`, r = 0.89, residual sd 23

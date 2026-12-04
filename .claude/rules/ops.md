@@ -1114,6 +1114,17 @@
   market and loses nothing. Every wall figure in the wiki dated before
   12-05 is in the old unit; before budgeting around a measured rate, name
   the unit the venue charges in.
+- Kalshi's limiter is ONE bucket per host: 600 deep, 200 a second, 50 for
+  a candlesticks, batch, trades or events request AND for a `/markets`
+  listing the venue has not just served, which prints no header (venues.md,
+  measured 2026-12-04). So the collector's `/markets` 429s under the sweep
+  are the sweep's candle and tape requests emptying it, whatever endpoint
+  each side calls. The sweep's progress lines end `bucket min N mean N of
+  600 over N (N under 100, N refused)` and its done line carries `bucket`:
+  read those beside `--kalshi429-hourly` before attributing a 429 to a
+  tenant. A probe of the venue is a handful of paced requests bracketed by
+  costed ones, never a load test (`kalshi.py`'s own rule): the refill was
+  read off six requests.
 - A full disk does not ride the Kalshi sweep's lock fuse (mistakes #223):
   `[sweep] ... SKIPPED: archive disk FULL` waits up to 25 min for 2 GB
   (`disk_full_skips`/`disk_full_wait_s` on the done line) and only then

@@ -560,6 +560,98 @@ BATCH_LOOKAHEAD = 2000
 _CANDLE_BATCH = {"requests": 0, "markets": 0, "fallback_markets": 0}
 
 
+class BucketGauge:
+    """The venue's own reading of the rate-limit bucket, as this run saw it.
+
+    Every costed Kalshi response carries `x-ratelimit-remaining` of a bucket
+    600 deep that refills at 200 a second and is shared by every
+    unauthenticated process on this box (measured 2026-12-04, venues.md): a
+    candlesticks, batch-candlesticks or `/markets/trades` request takes 50,
+    and so does a `/markets` query the venue has not just served -- which
+    prints no header. So the number on one of OUR responses is the HOST's
+    bucket just after our own 50: under 50 means the next costed request
+    from anyone -- the 5-minute collector's `/markets` included -- is
+    refused. The 429 ledger only ever saw the refusals; this is the level.
+
+    `under_100` / `under_300` count readings below those levels, `refused`
+    the 429s seen on this session (they carry no header), and `no_header`
+    the 2xx responses without one (`/markets`): a jump in that share is the
+    venue changing which requests it labels.
+    """
+
+    LEVELS = (100, 300)
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.n = 0
+        self.total = 0.0
+        self.low: float | None = None
+        self.under = dict.fromkeys(self.LEVELS, 0)
+        self.refused = 0
+        self.no_header = 0
+
+    def note(self, status: int, remaining: str | None) -> None:
+        if status == 429:
+            self.refused += 1
+            return
+        if remaining in (None, ""):
+            self.no_header += 1
+            return
+        v = float(remaining)
+        self.n += 1
+        self.total += v
+        self.low = v if self.low is None else min(self.low, v)
+        for level in self.LEVELS:
+            if v < level:
+                self.under[level] += 1
+
+    def block(self) -> dict:
+        return {
+            "n": self.n,
+            "min": self.low,
+            "mean": round(self.total / self.n, 1) if self.n else None,
+            **{f"under_{level}": k for level, k in self.under.items()},
+            "refused": self.refused,
+            "no_header": self.no_header,
+        }
+
+    def tag(self) -> str:
+        """One clause for the progress line: the readings since the last one."""
+        if not self.n:
+            return f"bucket unread ({self.refused} refused)"
+        return (
+            f"bucket min {self.low:.0f} mean {self.total / self.n:.0f} of 600"
+            f" over {self.n} ({self.under[100]} under 100, {self.refused} refused)"
+        )
+
+
+# The whole run, for the done line (`bucket`), and the stretch since the last
+# progress line, for that line's tag -- an hourly-or-better series of the
+# level, which is what a pacing decision needs and a run total cannot give.
+_BUCKET = BucketGauge()
+_BUCKET_SPAN = BucketGauge()
+
+
+def _note_bucket(resp, *args, **kwargs) -> None:
+    """`requests` response hook. A gauge must never cost the request it reads:
+    anything wrong with the header is swallowed here."""
+    try:
+        remaining = resp.headers.get("x-ratelimit-remaining")
+        for gauge in (_BUCKET, _BUCKET_SPAN):
+            gauge.note(resp.status_code, remaining)
+    except Exception:  # noqa: BLE001 -- see the docstring
+        return
+
+
+def watch_bucket(session) -> None:
+    """Read the bucket off every response this session receives."""
+    hooks = getattr(session, "hooks", None)
+    if isinstance(hooks, dict) and _note_bucket not in hooks.setdefault("response", []):
+        hooks["response"].append(_note_bucket)
+
+
 def reset_candle_batch() -> None:
     for k in _CANDLE_BATCH:
         _CANDLE_BATCH[k] = 0
@@ -1157,6 +1249,7 @@ def run_sweep(
         # would re-walk the archive. Explicit series only.
         raise ValueError("--refetch-from requires --series (targeted repair only)")
     sess = session or requests.Session()
+    watch_bucket(sess)
     pause = OutagePause([urlparse(kalshi.BASE).hostname or ""], tag="sweep")
     # HTTP outside the lock -- and through the pause as a REQUIRED call: the
     # whole series list is one request with no ladder under it, and a run
@@ -1187,6 +1280,8 @@ def run_sweep(
     _TAPES_SKIPPED = 0
     _UNTRADED_SKIPPED = 0
     reset_candle_batch()
+    _BUCKET.reset()
+    _BUCKET_SPAN.reset()
     reset_lock_wait()
     totals = {
         "series": len(targets),
@@ -1396,11 +1491,14 @@ def run_sweep(
                 f"{totals['errors']} errors, {totals['truncated']} truncated"
                 f" | ~{eta_min:.0f} min left ({eta_tag})"
                 f" | {class_terms_tag(wall_by_class(series_wall))}"
+                f" | {_BUCKET_SPAN.tag()}"
             )
+            _BUCKET_SPAN.reset()
     totals["net_pauses"] = pause.block()
     totals["tapes_skipped"] = _TAPES_SKIPPED
     totals["untraded_skipped"] = _UNTRADED_SKIPPED
     totals["candle_batches"] = candle_batch_block()
+    totals["bucket"] = _BUCKET.block()
     totals["lock_wait"] = lock_wait_block()
     totals["elapsed_min"] = round((time.monotonic() - t0) / 60, 1)
     totals["slowest"] = slowest_series(series_wall)
