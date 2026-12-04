@@ -190,6 +190,28 @@ def test_batch_run_windows_are_the_short_runs_of_units_that_run_rarely():
         ]
     )
     assert [r.unit for r in odd] == ["run-p12-i34.service", "a@b.service"]
+    # A transient SCOPE is a run as well (the sibling's work sessions), never ours.
+    scope = health.parse_batch_run_windows(
+        [_consumed("17:30:00", "hylshi-slot-b460a1393312.scope", "17min 30s")]
+    )
+    assert [(r.unit, r.ours, f"{r.start:%H:%M}") for r in scope] == [
+        ("hylshi-slot-b460a1393312.scope", False, "17:12")
+    ]
+    assert health.parse_batch_run_windows([_consumed("17:30:00", "x.mount", "17min")]) == []
+    # A transient unit carries an id in its name, so the cadence count is taken
+    # over the FAMILY: seven session scopes (474 in one real day) or seven
+    # `run-p<pid>-i<id>` units are a cadence though each name ran once.
+    assert health._run_family("hylshi-slot-b460a1393312.scope") == "hylshi-slot-#.scope"
+    assert health._run_family("run-p1229460-i9571261.service") == "run-p#-i#.service"
+    assert health._run_family("hyxlab-qa.service") == "hyxlab-qa.service"
+    slots = [
+        _consumed(f"1{i}:30:00", f"hylshi-slot-{i}460a139331{i}.scope", "17min") for i in range(7)
+    ]
+    assert len(health.parse_batch_run_windows(slots[:6])) == 6
+    assert health.parse_batch_run_windows(slots) == []
+    jobs = [_consumed(f"1{i}:30:00", f"run-p12{i}-i34{i}.service", "7min") for i in range(7)]
+    assert health.parse_batch_run_windows(jobs) == []
+    assert len(health.parse_batch_run_windows([*jobs[:3], *slots[:3]])) == 6, "two families"
 
 
 def test_long_flushes_are_placed_against_our_own_batch_runs(monkeypatch):
@@ -319,6 +341,7 @@ def test_the_run_reader_asks_for_every_user_units_completed_runs(monkeypatch):
     assert "-u" not in args, "a unit match would bring back only ours"
     (grep,) = [a for a in args if a.startswith("--grep=")]
     assert "hyxlab" not in grep and "Consumed" in grep
+    assert "service|scope" in grep, "journalctl must return the scopes the parser reads"
 
 
 #: The sweeps' own lines, copied from the journal (12-03 10:09:02Z, 11-28

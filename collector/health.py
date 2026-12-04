@@ -1161,7 +1161,25 @@ BATCH_RUN_MAX_S = 3600.0
 BATCH_RUN_MAX_N = 6
 #: The unit-name prefix that makes a run one of OURS (`scripts/systemd/`).
 OWN_UNIT_PREFIX = "hyxlab-"
-_RUN_CONSUMED_RE = re.compile(r"\s([\w@.:\\-]+\.service): Consumed .*? over (.+?) wall clock time")
+#: A `.scope` is a run too (the sibling's work sessions are transient scopes,
+#: `hylshi-slot-<id>.scope`), and a transient unit carries an id in its NAME:
+#: 474 slot scopes and ~20 `run-p<pid>-i<id>.service` units completed in one
+#: 30 h read on 2026-12-04, each a "unit" that ran once. Counted by name
+#: every one of them passes the cadence filter and nearly any long flush
+#: overlaps one. So the count is taken over the FAMILY -- the name with its
+#: ids collapsed (`_run_family`) -- and a family that completes more often
+#: than a batch unit is a cadence, whatever each member is called.
+_RUN_ID_RE = re.compile(r"[0-9a-f]{8,}|\d+")
+
+
+def _run_family(unit: str) -> str:
+    """`hylshi-slot-b460a1393312.scope` -> `hylshi-slot-#.scope`."""
+    return _RUN_ID_RE.sub("#", unit)
+
+
+_RUN_CONSUMED_RE = re.compile(
+    r"\s([\w@.:\\-]+\.(?:service|scope)): Consumed .*? over (.+?) wall clock time"
+)
 
 
 @dataclass(frozen=True)
@@ -1195,7 +1213,7 @@ def parse_batch_run_windows(
         wall = parse_systemd_duration(m.group(2))
         if wall is None:
             continue
-        runs.setdefault(m.group(1), []).append(
+        runs.setdefault(_run_family(m.group(1)), []).append(
             BatchRunWindow(m.group(1), ts - timedelta(seconds=wall), ts)
         )
     return sorted(
@@ -1214,7 +1232,7 @@ def read_batch_run_windows(hours: int = STREAMFLOW_WINDOW_H) -> list[BatchRunWin
     text = _journal_hourly(
         [
             "--utc",
-            r"--grep=\.service: Consumed .* wall clock time",
+            r"--grep=\.(service|scope): Consumed .* wall clock time",
             "-o",
             "short-iso",
         ],
