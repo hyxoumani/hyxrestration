@@ -5708,9 +5708,13 @@ Format: what happened → root cause → error type → prevention tier
     `book_events`, and the only thing the repo had said about it was
     that it was not the IO stall. What is NOT known: the wear to date
     (`smartctl -a` needs root; no udisks on the box), and how much of
-    the 36% follows the daemon's 5,760 fsynced checkpoints a day -- no
-    reading separates it without an intervention, and the head split
-    (12-10) is that intervention. Fix: the digest prints **`HOSTWEAR`**
+    the 36% follows the daemon's 5,760 fsynced checkpoints a day: a
+    600 s sample at 1 s shows no excess within three seconds of 35
+    flushes (so not the fsync path) and bounds the commit-time share at
+    13-40% of those bytes depending on the bin, which is not a reading
+    -- a 17 s writer is a constant to a 30 s commit. The head split
+    (12-10) is the intervention; the proposal carries the prediction.
+    Fix: the digest prints **`HOSTWEAR`**
     under `ARCHBURN` -- device and model, since-boot TB and TB/year,
     the rated endurance for the model and the years this rate spends it
     in (`OVER THE WARRANTY'S PACE xN`), the split by top-level cgroup

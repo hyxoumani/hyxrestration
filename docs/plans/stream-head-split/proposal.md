@@ -208,8 +208,21 @@ GB/day per day of `book_events`, so unsplit it passes 1 TB/day by itself
 around the end of December. At a third of the bytes it is ~220 GB/day and
 stops growing with the archive (it follows the head, rolled weekly). The
 36% of device bytes charged to no cgroup (btrfs metadata, DUP) is not
-attributed; whether it falls with the daemon's bytes is read on `HOSTWEAR`
-the day after the split, from a boot or a sample that starts after it.
+attributed, and a 600 s sample at 1 s (12-04 08:28-08:38Z,
+`~/scratch/tmp/p1204b/wear.csv`) could only bound the daemon's part of it:
+no excess in the three seconds after 35 flush onsets (31.2 MB of
+no-cgroup bytes against a 32.4 MB baseline, while `user.slice` took the
+flush's ~120 MB in those same seconds), so the fsync path is not it; and
+in 15 / 30 / 60 s bins the daemon's term comes out at 40% / 26% / 13% of
+the no-cgroup bytes -- not identified, because a writer that flushes
+every 17 s is a constant at the 30 s commit's resolution, while every
+other MB `user.slice` wrote carried 0.8-1.2 MB of them. **Prediction for
+the first full day after the split, from the 12-04 terms (TB/day:
+`user.slice` 1.08, no cgroup 0.60): `user.slice` falls ~0.45 to ~0.63; the
+device reads 1.07-1.23 TB/day and the no-cgroup share 41-49%, the low end
+only if 40% of those bytes were the daemon's.** A device total above 1.3
+with the daemon at ~220 GB/day means another writer grew; read the row's
+split before the total.
 
 ## Build order
 
