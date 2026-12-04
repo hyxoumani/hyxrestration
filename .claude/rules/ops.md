@@ -588,7 +588,13 @@
   sequence without the `touch` fires. The touch makes the timer's
   `LastTriggerUSec` the touch time; the service's own timestamps are
   untouched. For the 12h sweep or QA an extra run is a surprise hold on
-  the live archives (`scripts/promote.sh`).
+  the live archives. Since 2026-12-04 `scripts/promote.sh` does the
+  arithmetic itself before it moves anything (`== moved Persistent
+  timers ==`, `scripts/timer_move_check.py`: systemd's own
+  `systemd-analyze calendar --base-time=<last trigger>` per moved timer)
+  and REFUSES with exit 3 and the two ways out printed; read that block
+  on any promote that touches a `.timer`, and never pass
+  `--fire-moved-timers` for the sweeps or QA.
   A NEW Persistent timer (no stamp file) does not fire at `enable --now`:
   measured 2026-10-17 14:30Z on `hyxlab-atlas.timer`, `LastTriggerUSec`
   empty, next elapse its first slot. The digest reads that as `FIRST-DUE`

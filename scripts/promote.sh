@@ -46,6 +46,7 @@ STABLE=/home/devs/workspace/hyxrestration-stable
 usage() {
     cat <<'EOF'
 Usage: scripts/promote.sh [--restart-all] [--restart-young] [--defer=UNIT[,UNIT]] [--units-only]
+                          [--fire-moved-timers]
 
 Promote dev main -> the stable worktree: full dev-tree suite, fast-forward
 stable, sync deps, install units, restart daemons whose code moved.
@@ -54,6 +55,7 @@ stable, sync deps, install units, restart daemons whose code moved.
   --restart-young      restart hyxlab-shadow even if its run still owes panel days
   --defer=UNIT[,UNIT]  promote, but leave the named daemon(s) on old code
   --units-only         re-install unit files and reload; no tests, no ff, no restart
+  --fire-moved-timers  proceed although the reload will fire a moved Persistent timer
   -h, --help           print this and exit 0 without doing anything
 EOF
 }
@@ -61,6 +63,7 @@ EOF
 FORCE_RESTART=0
 RESTART_YOUNG=0
 UNITS_ONLY=0
+FIRE_MOVED=0
 DEFER=""
 # UNKNOWN FLAGS REFUSE, BEFORE ANYTHING RUNS (EXP-2305). This loop used to
 # have no `*)` arm, so any word it did not know was silently dropped and the
@@ -71,7 +74,7 @@ DEFER=""
 for arg in "$@"; do
     case "$arg" in
         -h|--help) usage; exit 0 ;;
-        --restart-all|--restart-young|--units-only|--defer=?*) ;;
+        --restart-all|--restart-young|--units-only|--fire-moved-timers|--defer=?*) ;;
         *) echo "promote.sh: unknown argument: $arg" >&2; usage >&2; exit 2 ;;
     esac
 done
@@ -104,6 +107,11 @@ for arg in "$@"; do
         # tests, a fast-forward of stable, and a daemon restart that costs days
         # of shadow span. This mode is that repair with nothing else attached.
         --units-only) UNITS_ONLY=1 ;;
+        # --fire-moved-timers: the check below found a Persistent timer whose
+        # moved OnCalendar the reload will fire at once, and the operator
+        # wants that run. Without it such a promote refuses before it moves
+        # anything (mistakes #276).
+        --fire-moved-timers) FIRE_MOVED=1 ;;
     esac
 done
 # A --defer NAME THAT MATCHES NOTHING REFUSES, BEFORE ANYTHING RUNS (mistakes
@@ -125,6 +133,29 @@ if [[ "$DEFER" != "" ]]; then
     done
     DEFER="$_norm"
 fi
+
+# A MOVED PERSISTENT TIMER IS CHECKED BEFORE ANYTHING MOVES (mistakes #276).
+# `install_units` reloads the manager, and a reload fires a Persistent timer
+# whose new OnCalendar has an elapse between its LAST TRIGGER and now -- the
+# 12h sweep or QA, against the live archives, at promote time. The rule that
+# guarded this was prose in two places and half wrong (it reasoned about
+# "today"; systemd has no today). scripts/timer_move_check.py does systemd's
+# own arithmetic (`systemd-analyze calendar --base-time=<last trigger>`) on
+# every timer whose OnCalendar differs from the installed copy and exits 3
+# when one would fire; any other non-zero exit is the check itself failing,
+# which refuses too -- a guard that cannot run has not passed.
+check_moved_timers() {
+    echo "== moved Persistent timers: would the reload fire one? =="
+    local rc=0
+    .venv/bin/python scripts/timer_move_check.py || rc=$?
+    if ((rc == 0)); then return 0; fi
+    if ((FIRE_MOVED)); then
+        echo "   --fire-moved-timers: proceeding; any service named above runs at the reload"
+        return 0
+    fi
+    echo "promote.sh: refusing (timer check exit $rc) -- nothing has been moved" >&2
+    exit "$rc"
+}
 
 install_units() {
     echo "== install systemd units (repo scripts/systemd/ is canonical) =="
@@ -201,6 +232,7 @@ if ((UNITS_ONLY)); then
     # does not need it.
     echo "== unit-file gates (dev tree) =="
     .venv/bin/python -m pytest tests/test_systemd_units.py tests/test_systemd_verify.py -q
+    check_moved_timers
     install_units
     # A `cp` that exits 0 is not evidence the box is fixed. Two of the four
     # drift states -- SHADOWED (the winning copy is in a directory this script
@@ -227,6 +259,8 @@ fi
 
 echo "== tests (dev tree) =="
 .venv/bin/python -m pytest tests/ -q
+
+check_moved_timers
 
 echo "== what this promotion moves =="
 # Computed BEFORE the fast-forward, while stable still points at the

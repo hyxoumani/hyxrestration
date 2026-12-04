@@ -5712,7 +5712,17 @@ Format: what happened → root cause → error type → prevention tier
     marked as reasoning; before moving a Persistent timer read its
     `LastTriggerUSec` and compute the new spec's first elapse after
     THAT, and when it is past, stop the timer and touch its stamp
-    first.**
+    first.** Escalated to a hook the same run: `promote.sh` runs
+    `scripts/timer_move_check.py` after the suite and before the
+    fast-forward (and before the install in `--units-only`), which
+    asks `systemd-analyze calendar --base-time=<last trigger>` for
+    each Persistent timer whose OnCalendar differs from the installed
+    copy and refuses with exit 3 when the answer is past, printing the
+    stop-and-touch sequence and the `--fire-moved-timers` override. A
+    stopped timer is read from its stamp file (arm Z0). Replayed on
+    today's move it prints `first elapse after it 12-04 17:10:00Z,
+    still ahead`; on a hypothetical sweep move 06:10Z -> 12:00Z made
+    at 15:20Z it prints `WILL FIRE hyxlab-sweep.service at once`.
 275. **2026-12-04 10:15Z -- #270 charged to our QA run a cost the
     sibling's daily reconcile shares, and starts** (class: #187 and
     #146 -- attribute after enumerating every tenant of the minutes,
