@@ -361,6 +361,9 @@ STREAM_STALL_LOG = "data/stream_stalls.jsonl"
 #: leaves YESTERDAY's newest print, ~25.5h old. 36h was the first value and
 #: PASSED the 2026-11-03 dead run at 25.6h -- a budget wider than one
 #: cadence reads a dead run a day late. See the check in `_price_checks`.
+#: Since 2026-12-04 QA runs at 17:10Z: the same two readings are 8.7-13.2h
+#: and ~32.7h, and 20h still sits between them (7h above the clean edge).
+#: A QA slot later than ~00:00Z would put a clean day past this budget.
 POLY_TRADE_TAIL_FRESH_H = 20.0
 STREAM_UNIT = "hyxlab-stream.service"
 _STREAM_STALL_SECTION = "stream-stalls"
@@ -5870,7 +5873,8 @@ def qa_batch_run_budget(
 # does, no reader inside this process exists to name it.
 QA_RUN_SECTION = "run"
 QA_RUN_CHECK = "prior QA run was read"
-# The timer is daily at 10:00Z with `Persistent=true`, so consecutive records
+# The timer is daily (17:10Z since 2026-12-04, 10:00Z before) with
+# `Persistent=true`, so consecutive records
 # sit 24h apart and ONE missed slot is 48h. 36h is the midpoint: it trips on a
 # single missed run while leaving 12h of slack for a late start or a boot
 # catch-up, and it is the tolerance SKIP_MAX_AGE_H already uses for the same

@@ -77,6 +77,10 @@ SYSTEMD_UNIT_PATH=$PWD/scripts/systemd:/etc/systemd/user:/usr/lib/systemd/user \
 # one window (`--bytes`: bytes moved by cgroup against the device total).
 .venv/bin/python scripts/io_tenants.py 120
 
+# What the stream's flush hold did under each run of a unit (worst flush,
+# most held s/period against the 30 min before); journal only (mistakes #275).
+.venv/bin/python scripts/run_window_hold.py hyxlab-qa.service --since "2026-12-04 00:00"
+
 # Turns this headless run has spent against the launcher's --max-turns
 # (counted from its own transcript; mistakes #269). Read with `date +%s`.
 .venv/bin/python scripts/autoloop_turns.py
@@ -104,7 +108,7 @@ files in `scripts/systemd/`, installed by `scripts/promote.sh`): timers
 `hyxlab-collect` (5 min), `hyxlab-poly-sweep` (04:15 UTC),
 `hyxlab-econwatch` (03:52 UTC, pre-reg sample count), `hyxlab-xvwatch`
 (03:57 UTC, registered cross-venue legs' row count), `hyxlab-sweep`
-(06:10 UTC), `hyxlab-qa` (10:00 UTC), `hyxlab-atlas`
+(06:10 UTC), `hyxlab-qa` (17:10 UTC), `hyxlab-atlas`
 (weekly Mon 02:48 UTC, both sweeps idle); daemons
 `hyxlab-stream` and `hyxlab-shadow`. DuckDB is single-writer — ad-hoc
 runs may need to wait seconds for the collector's flock.

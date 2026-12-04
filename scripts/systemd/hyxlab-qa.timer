@@ -1,7 +1,20 @@
 [Unit]
-Description=hyxlab QA daily 10:00 UTC (after the 06:10 sweep and the 06:37 tradepass)
+Description=hyxlab QA daily 17:10 UTC (after the 06:37 tradepass; off the sibling's 09:51 UTC reconcile)
 [Timer]
-OnCalendar=*-*-* 10:00:00 UTC
+# 17:10, not 10:00 (moved 2026-12-04, mistakes #275). At 10:00Z this run sat
+# inside the sibling's `hylshi-archive-reconcile.service` (~09:51Z, 13-22 min)
+# and the stream's flushes of 14 s or more appeared only where the two
+# overlapped: the 10:00 half-hour's worst flush was 25.8 s over the eight
+# clean days 11-24..12-04 against 3.4 s and 4.4 s in the 17:00 and 17:30
+# half-hours, the quietest of the working day. 17:10 is also past the 14:15Z
+# autoloop run's 17:05Z deadline (no test suite of ours on the disk), ahead
+# of the sibling's 18:00Z suite, and on the collector's tick as 10:00 was.
+# Every hour-anchored budget in collector.qa was re-read at this hour before
+# the move; the registered read is in docs/wiki/status.md (2026-12-04).
+# MOVING IT AGAIN: daemon-reload fires a Persistent timer whose new time of
+# day is already past and after its last trigger (ops.md) -- promote while
+# the new time is still ahead today.
+OnCalendar=*-*-* 17:10:00 UTC
 Persistent=true
 [Install]
 WantedBy=timers.target
