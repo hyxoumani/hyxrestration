@@ -115,14 +115,23 @@ def _underlying_nets(report: dict) -> dict[str, int]:
     }
 
 
-#: Series prefixes that make a bracket a WEATHER reading. The default
-#: (unfiltered) top-N is weather-dominated, `--series` targets econ.
+#: Series prefixes that make a bracket a WEATHER reading.
 WEATHER_PREFIXES = ("KXHIGH", "KXLOW")
+#: ... an ECON reading: the series `--series` has targeted since 08-06. Every
+#: one of the 22 archived econ brackets through 2026-11-25 holds these and
+#: nothing else.
+ECON_PREFIXES = ("KXCPI", "KXFED", "KXU3", "KXJOBLESSCLAIMS", "KXPAYROLLS")
+#: ... a SPORTS reading: a league's name inside the series (`KXNFLGAME`,
+#: `KXNCAAFGAME`, `KXNBAGAME`). Anything none of the three lists claims is
+#: `other`, and says so rather than joining a named family.
+SPORTS_MARKERS = ("NFL", "NBA", "NCAA", "NHL", "MLB", "UFC")
 
 
 def series_family(composition: dict | None) -> str | None:
-    """`weather` when weather series hold the PLURALITY of a report's orders,
-    `econ` otherwise, `None` for a report that scored nothing.
+    """`weather` when weather series hold the MAJORITY of a report's orders;
+    otherwise whichever of `econ`, `sports` and `other` holds the most of
+    them (a tie goes to the earlier name); `None` for a report that scored
+    nothing.
 
     THE REGRESSION (2026-10-07). Both sequence filters below used to call two
     reports comparable when their compositions shared ANY series. That kept
@@ -135,11 +144,32 @@ def series_family(composition: dict | None) -> str | None:
     to splice two populations, which is the movement-out-of-a-flag the
     stability docstring forbids. A plurality cannot be held by both families,
     and it is computable from every archived report -- none of which records
-    the `--series` it was run with."""
+    the `--series` it was run with.
+
+    THE SAME SPLICE, THIRD POPULATION (2026-12-04). The fix above answered
+    `weather` or else `econ`, which was every population the bracket had seen.
+    The default top-24 by prints stopped being weather once the game markets
+    carried deltas: the 12-03 slot's unfiltered run scored `KXNFLGAME 3380,
+    KXNCAAFGAME 189, KXNBAGAME 169, KXBTC15M 9`, was filed `econ`, took
+    thirteen econ readings as its trajectory, and the econ run after it
+    printed `significant -4, underlyings -10` against it. "Not weather" is
+    not a family. The weather test is unchanged and every archived report
+    keeps the family it had (30 weather, 22 econ through 11-25)."""
     if not composition:
         return None
+    total = sum(composition.values())
     weather = sum(n for k, n in composition.items() if k.startswith(WEATHER_PREFIXES))
-    return "weather" if 2 * weather > sum(composition.values()) else "econ"
+    if 2 * weather > total:
+        return "weather"
+    econ = sum(n for k, n in composition.items() if k.startswith(ECON_PREFIXES))
+    sports = sum(
+        n
+        for k, n in composition.items()
+        if not k.startswith(WEATHER_PREFIXES + ECON_PREFIXES)
+        and any(mark in k for mark in SPORTS_MARKERS)
+    )
+    rest = {"econ": econ, "sports": sports, "other": total - weather - econ - sports}
+    return max(rest, key=rest.get)
 
 
 def independence_vs_prior(

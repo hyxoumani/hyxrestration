@@ -16,6 +16,7 @@ from simulator.queuescore import (
     DIRECTION_STATUSES,
     VERDICT_FIELDS,
     direction_stability,
+    series_family,
 )
 
 
@@ -306,3 +307,58 @@ def test_a_prior_without_the_units_tier_reports_not_measured_not_zero(tmp_path):
     assert d["underlyings"] == 0
     assert d["new_underlyings"] is None
     assert d["repeated_underlyings_same_sign"] is None
+
+
+#: The unfiltered width-24 run on the 12-03 slot, as it scored.
+_SPORTS = {"KXNFLGAME": 3380, "KXNCAAFGAME": 189, "KXNBAGAME": 169, "KXBTC15M": 9}
+
+
+def test_not_weather_is_not_a_family():
+    """THE REGRESSION (2026-12-04): `weather` or else `econ` filed the first
+    sports bracket as econ. Every composition the archive holds keeps the
+    family it had; the new populations get their own."""
+    assert series_family(_SPORTS) == "sports"
+    assert series_family({"KXBTC15M": 40, "KXETH15M": 9}) == "other"
+    # Unchanged: the six econ series, weather, the 10-07 mixed run, nothing scored.
+    assert series_family({"KXCPI": 9, "KXCPIYOY": 7, "KXU3": 3, "KXFED": 2}) == "econ"
+    assert series_family({"KXJOBLESSCLAIMS": 300, "KXPAYROLLS": 93}) == "econ"
+    assert series_family({"KXHIGHNY": 891, "KXHIGHMIA": 375, "KXCPIYOY": 342}) == "weather"
+    assert series_family({"KXLOWTCHI": 5}) == "weather"
+    assert series_family({}) is None and series_family(None) is None
+    # Weather is a MAJORITY test, as it always was: at exactly half it is not weather,
+    # and the rest decides -- a tie among the rest goes to the earlier name.
+    assert series_family({"KXHIGHNY": 5, "KXCPI": 3, "KXNFLGAME": 2}) == "econ"
+    assert series_family({"KXHIGHNY": 4, "KXCPI": 2, "KXNFLGAME": 5}) == "sports"
+    assert series_family({"KXCPI": 3, "KXNFLGAME": 3}) == "econ"
+    # A weather or econ series is never a sports one for containing a league's letters.
+    assert series_family({"KXHIGHTNBA": 1}) == "weather"
+    assert series_family({"KXCPINFL": 1}) == "econ"
+    assert series_family({"KXCPINFL": 2, "KXBTC15M": 3}) == "other"  # counted once, as econ
+    for league in ("KXNFLGAME", "KXNBAGAME", "KXNCAAFGAME", "KXNHLGAME", "KXMLBGAME", "KXUFCFIGHT"):
+        assert series_family({league: 2, "KXBTC15M": 1}) == "sports", league
+
+
+def test_a_sports_reading_is_not_spliced_into_an_econ_trajectory(tmp_path):
+    """What the 12-04 pair printed: the sports run read thirteen econ brackets
+    as its trajectory, and the econ run after it lost four `significant`
+    readings it never had."""
+    _write(tmp_path, "20261125T082159", _report("econ-prior", markets=24, underlyings=8))
+    _write(
+        tmp_path,
+        "20261204T024702",
+        _report("sports", markets=24, underlyings=18, significant=4, composition=_SPORTS),
+    )
+
+    econ = direction_stability(tmp_path, _report("econ", markets=24, underlyings=8))
+    ds = econ["direction_verdict"]
+    assert ds["incomparable_composition"] == 1
+    assert ds["readings"] == 2 and ds["delta_vs_prior"]["counts"]["significant_over"] == 0
+    assert [p["significant"] for p in ds["trajectory"]] == [0, 0]
+
+    sports = direction_stability(
+        tmp_path,
+        _report("sports-next", markets=24, underlyings=11, significant=4, composition=_SPORTS),
+    )["direction_verdict"]
+    assert sports["incomparable_composition"] == 1  # the econ prior
+    assert sports["readings"] == 2 and sports["delta_vs_prior"]["underlyings"] == -7
+    assert [p["units"]["underlyings"] for p in sports["trajectory"]] == [18, 11]
