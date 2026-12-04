@@ -5764,7 +5764,15 @@ Format: what happened → root cause → error type → prevention tier
     under QA, and 12-03 16.0 s at 10:34Z, which no batch run covers)
     read as before and the three under QA are ALSO under the
     reconcile. A run shorter than the hold is no address (the wider
-    read brings in 0.7 s transient units). (2) `hyxlab-qa.timer`
+    read brings in 0.7 s transient units). That wider read carried
+    its own defect for 42 minutes (14:59Z-15:41Z, no long flush in
+    them): the cadence filter counted runs by unit NAME, and a
+    transient unit's name holds an id -- 474 `hylshi-slot-<id>.scope`
+    and ~20 `run-p<pid>-i<id>.service` in one 30 h read, each "a unit
+    that ran once". Found by reading the new population before
+    trusting the old filter on it (#94's question: which term did the
+    old callers make unreachable -- here, names that never repeat);
+    the count is now over the family, ids collapsed. (2) `hyxlab-qa.timer`
     moved 10:00Z -> 17:10Z, the quietest daytime half-hours of the
     stream's own hold (worst flush 3.4 / 4.4 s over eight clean days
     against 25.8 s in the 10:00 half-hour), after every hour-anchored
