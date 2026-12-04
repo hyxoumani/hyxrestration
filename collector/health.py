@@ -6466,8 +6466,9 @@ def journal_under_keep_free(win: EnospcWindow) -> str:
 # ---- Kalshi 429s, host-wide (mistakes #145) ----------------------------------
 #
 # The Kalshi public-API budget is ONE bucket per host, and two projects draw
-# on it: this repo's units, and the sibling `hylshi-family-books` pass on the
-# same `*:0/5` tick, whose stdout never reaches journald. A 429 count read from
+# on it: this repo's units, and the sibling project's jobs -- its
+# `hylshi-family-books` pass on the same `*:0/5` tick (stdout never reaches
+# journald) and, through the same governor, about a dozen others. A 429 count read from
 # this repo's journal alone is therefore this repo's SHARE of the refusals,
 # not the bucket's state -- the night of 2026-10-27/28 read 18 here against
 # 41 in the sibling's own trace, paired by the second. So the digest prints
@@ -6540,13 +6541,22 @@ def sibling_trace_paths(base: Path = SIBLING_TRACE) -> list[Path]:
     return [p for p in paths if p.is_file()]
 
 
-def parse_sibling_trace(lines, since_ts: float) -> tuple[int, int]:
-    """(429s, grants) at or after `since_ts` from governor trace lines.
+SIBLING_UNNAMED = "(no caller)"
+SIBLING_TOP_CALLERS = 3  # named on the 24h row; the rest are summed beside them
+
+
+def parse_sibling_callers(lines, since_ts: float) -> dict[str, tuple[int, int]]:
+    """caller -> (429s, grants) at or after `since_ts` from governor trace lines.
 
     A `slot` record is one granted request; a `429` record is one refusal the
     sibling took. Anything else (malformed, other kinds, older) is skipped.
+    The governor is shared by EVERY sibling job that calls Kalshi, and each
+    record names its `caller`: on 2026-12-04 the trace held twelve of them
+    and the row had called all of it `family-books` since 10-28 -- including
+    the 14 hours that collector had been dead under its disk floor while a
+    backfill drew 1,400 grants an hour (mistakes #274).
     """
-    n429 = slots = 0
+    out: dict[str, tuple[int, int]] = {}
     for line in lines:
         try:
             rec = json.loads(line)
@@ -6556,31 +6566,70 @@ def parse_sibling_trace(lines, since_ts: float) -> tuple[int, int]:
         if not isinstance(ts, (int, float)) or ts < since_ts:
             continue
         kind = rec.get("kind")
-        if kind == "429":
-            n429 += 1
-        elif kind == "slot":
-            slots += 1
-    return n429, slots
+        if kind not in ("429", "slot"):
+            continue
+        caller = rec.get("caller")
+        key = caller if isinstance(caller, str) and caller else SIBLING_UNNAMED
+        n429, slots = out.get(key, (0, 0))
+        out[key] = (n429 + 1, slots) if kind == "429" else (n429, slots + 1)
+    return out
+
+
+def sibling_totals(callers: dict[str, tuple[int, int]]) -> tuple[int, int]:
+    """(429s, grants) summed over every caller."""
+    return sum(v[0] for v in callers.values()), sum(v[1] for v in callers.values())
+
+
+def parse_sibling_trace(lines, since_ts: float) -> tuple[int, int]:
+    """(429s, grants) at or after `since_ts`, every caller together."""
+    return sibling_totals(parse_sibling_callers(lines, since_ts))
+
+
+def read_sibling_callers(
+    since_ts: float, base: Path = SIBLING_TRACE
+) -> dict[str, tuple[int, int]] | None:
+    """The sibling's caller -> (429s, grants) since `since_ts`, or None when
+    no trace file exists or none could be read."""
+    paths = sibling_trace_paths(base)
+    if not paths:
+        return None
+    out: dict[str, tuple[int, int]] = {}
+    read_any = False
+    for path in paths:
+        try:
+            with path.open(errors="replace") as fh:
+                part = parse_sibling_callers(fh, since_ts)
+        except OSError:
+            continue
+        read_any = True
+        for caller, (a, b) in part.items():
+            n429, slots = out.get(caller, (0, 0))
+            out[caller] = (n429 + a, slots + b)
+    return out if read_any else None
 
 
 def read_sibling_429(since_ts: float, base: Path = SIBLING_TRACE) -> tuple[int, int] | None:
     """The sibling's (429s, grants) since `since_ts`, or None when no trace
     file exists or none could be read."""
-    paths = sibling_trace_paths(base)
-    if not paths:
-        return None
-    n429 = slots = 0
-    read_any = False
-    for path in paths:
-        try:
-            with path.open(errors="replace") as fh:
-                a, b = parse_sibling_trace(fh, since_ts)
-        except OSError:
-            continue
-        read_any = True
-        n429 += a
-        slots += b
-    return (n429, slots) if read_any else None
+    callers = read_sibling_callers(since_ts, base)
+    return None if callers is None else sibling_totals(callers)
+
+
+def sibling_callers_clause(
+    callers: dict[str, tuple[int, int]] | None, top: int = SIBLING_TOP_CALLERS
+) -> str:
+    """Who the sibling's requests were: the `top` callers by grants (then by
+    refusals, then by name), the rest summed. Empty when nothing was read or
+    nothing was recorded -- a total of zero needs no split."""
+    if not callers:
+        return ""
+    ranked = sorted(callers.items(), key=lambda kv: (-kv[1][1], -kv[1][0], kv[0]))
+    parts = [f"{name} {slots:,} req / {n429} x 429" for name, (n429, slots) in ranked[:top]]
+    rest = ranked[top:]
+    if rest:
+        r429, rslots = sibling_totals(dict(rest))
+        parts.append(f"+{len(rest)} more caller(s) {rslots:,} req / {r429} x 429")
+    return " (by caller: " + ", ".join(parts) + ")"
 
 
 def kalshi_429_line(
@@ -6588,8 +6637,10 @@ def kalshi_429_line(
     sibling: tuple[int, int] | None,
     hours: int = KALSHI_429_WINDOW_H,
     trace_dir: Path = SIBLING_TRACE.parent,
+    callers: dict[str, tuple[int, int]] | None = None,
 ) -> str:
-    """One line, both ledgers, the host total only when both are known."""
+    """One line, both ledgers, the host total only when both are known. The
+    sibling's side is every job on its governor; `callers` says which."""
     if counts is None:
         ours = "hyxlab journal unreadable"
         mine = None
@@ -6604,7 +6655,7 @@ def kalshi_429_line(
         host = ""
     else:
         n429, slots = sibling
-        theirs = f"sibling family-books {n429} x 429 of {slots} requests"
+        theirs = f"sibling {n429} x 429 of {slots} requests{sibling_callers_clause(callers)}"
         host = f" | host {mine + n429}" if mine is not None else ""
     return f"{hours}h: {ours} | {theirs}{host}"
 
@@ -7373,11 +7424,11 @@ def main() -> None:
     qa_svc = show(QA_UNIT)
     print(judge_qa(_load_state(qa_record_path(qa_svc)), qa_svc, now), flush=True)
     since = now.timestamp() - KALSHI_429_WINDOW_H * 3600
-    print(
-        f"{'KALSHI429':<10} {'(host)':<{width}}  "
-        f"{kalshi_429_line(read_kalshi_429(), read_sibling_429(since))}",
-        flush=True,
+    sib = read_sibling_callers(since)
+    sib_line = kalshi_429_line(
+        read_kalshi_429(), None if sib is None else sibling_totals(sib), callers=sib
     )
+    print(f"{'KALSHI429':<10} {'(host)':<{width}}  {sib_line}", flush=True)
     print(
         f"{'HOSTMEM':<10} {'(host)':<{width}}  "
         f"{host_memory_line(read_kernel_oom_window(), units, read_hostmem())}",

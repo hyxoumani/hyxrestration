@@ -1196,6 +1196,77 @@ def test_sibling_trace_is_read_across_rotations_and_absent_is_none(tmp_path: Pat
     ]
 
 
+def test_the_sibling_trace_is_split_by_the_caller_each_record_names(tmp_path: Path) -> None:
+    # The governor is shared by every sibling job; the row called all of it
+    # `family-books` while that collector was dead (mistakes #274).
+    lines = [
+        _jl(ts=100.0, lane="collector", caller="family_book_collector", kind="slot"),
+        _jl(ts=100.5, lane="collector", caller="family_book_collector", kind="429"),
+        _jl(ts=101.0, lane="backfill", caller="trade_history_backfill", kind="slot"),
+        _jl(ts=101.5, lane="backfill", caller="trade_history_backfill", kind="slot"),
+        _jl(ts=99.0, lane="backfill", caller="trade_history_backfill", kind="slot"),  # older
+        _jl(ts=102.0, lane="backfill", caller="coinrace_capture", kind="defer"),  # neither
+        _jl(ts=103.0, kind="slot"),  # a record from before the field existed
+        _jl(ts=104.0, caller="", kind="429"),
+        _jl(ts=105.0, caller=7, kind="slot"),
+        "not json",
+    ]
+    callers = health.parse_sibling_callers(lines, since_ts=100.0)
+    assert callers == {
+        "family_book_collector": (1, 1),
+        "trade_history_backfill": (0, 2),
+        health.SIBLING_UNNAMED: (1, 2),
+    }
+    assert health.sibling_totals(callers) == health.parse_sibling_trace(lines, 100.0) == (2, 5)
+    # Across rotations the callers are summed by name, and absent stays None.
+    base = tmp_path / "public_api_governor.trace.jsonl"
+    assert health.read_sibling_callers(0.0, base) is None
+    base.write_text(_jl(ts=10.0, caller="a", kind="slot") + "\n")
+    base.with_name(base.name + ".1").write_text(
+        _jl(ts=5.0, caller="a", kind="429") + "\n" + _jl(ts=6.0, caller="b", kind="slot") + "\n"
+    )
+    assert health.read_sibling_callers(0.0, base) == {"a": (1, 1), "b": (0, 1)}
+    assert health.read_sibling_callers(5.5, base) == {"a": (0, 1), "b": (0, 1)}
+
+
+def test_the_callers_clause_names_the_largest_and_sums_the_rest() -> None:
+    callers = {
+        "family_book_collector": (210, 45201),
+        "trade_history_backfill": (1, 8271),
+        "coinrace_capture": (33, 7664),
+        "lip_book_recorder": (0, 5311),
+        "outcome_bank": (7, 1081),
+    }
+    assert health.sibling_callers_clause(callers) == (
+        " (by caller: family_book_collector 45,201 req / 210 x 429, "
+        "trade_history_backfill 8,271 req / 1 x 429, coinrace_capture 7,664 req / 33 x 429, "
+        "+2 more caller(s) 6,392 req / 7 x 429)"
+    )
+    # Ranked by grants, then refusals, then name: a caller that only ever got
+    # refused still outranks one that did nothing more.
+    tied = {"b": (0, 5), "a": (0, 5), "c": (2, 5), "z": (9, 0)}
+    assert health.sibling_callers_clause(tied, top=2) == (
+        " (by caller: c 5 req / 2 x 429, a 5 req / 0 x 429, +2 more caller(s) 5 req / 9 x 429)"
+    )
+    assert health.sibling_callers_clause({"a": (0, 5)}) == " (by caller: a 5 req / 0 x 429)"
+    assert health.sibling_callers_clause({}) == "" and health.sibling_callers_clause(None) == ""
+    # On the line it sits with the sibling's total, before the host's (#95).
+    line = health.kalshi_429_line({}, (251, 67528), 24, Path("/x"), callers=callers)
+    assert line == (
+        "24h: hyxlab 0 | sibling 251 x 429 of 67528 requests"
+        + health.sibling_callers_clause(callers)
+        + " | host 251"
+    )
+    seen = {line}
+    for name in callers:
+        for bump in ((1, 0), (0, 1)):
+            moved = {**callers, name: (callers[name][0] + bump[0], callers[name][1] + bump[1])}
+            seen.add(health.kalshi_429_line({}, (251, 67528), 24, Path("/x"), callers=moved))
+    # Three named callers x two fields, and the summed rest's two fields.
+    assert len(seen) == 9
+    assert "by caller" not in health.kalshi_429_line({}, None, 24, Path("/x"), callers=callers)
+
+
 def test_kalshi_429_line_carries_both_ledgers_and_names_an_absent_one() -> None:
     counts = {
         "hyxlab-collect.service": 18,
@@ -1205,7 +1276,7 @@ def test_kalshi_429_line_carries_both_ledgers_and_names_an_absent_one() -> None:
     line = health.kalshi_429_line(counts, (41, 14619), hours=24, trace_dir=Path("/x"))
     assert line == (
         "24h: hyxlab 126 (hyxlab-sweep.service 104, hyxlab-collect.service 18, "
-        "hyxlab-breadth.service 4) | sibling family-books 41 x 429 of 14619 requests | host 167"
+        "hyxlab-breadth.service 4) | sibling 41 x 429 of 14619 requests | host 167"
     )
     # Every field moves the line (#95): a renderer that drops one reads the same.
     base = health.kalshi_429_line(counts, (41, 14619), hours=24, trace_dir=Path("/x"))
@@ -1226,7 +1297,7 @@ def test_kalshi_429_line_carries_both_ledgers_and_names_an_absent_one() -> None:
     assert unread.startswith("24h: hyxlab journal unreadable |") and "host" not in unread
     assert (
         health.kalshi_429_line({}, (0, 100), 24, Path("/x"))
-        == "24h: hyxlab 0 | sibling family-books 0 x 429 of 100 requests | host 0"
+        == "24h: hyxlab 0 | sibling 0 x 429 of 100 requests | host 0"
     )
 
 
@@ -1234,7 +1305,7 @@ def test_the_digest_prints_the_kalshi429_line(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(health, "read_kalshi_429", lambda: {"hyxlab-collect.service": 2})
-    monkeypatch.setattr(health, "read_sibling_429", lambda since: (3, 40))
+    monkeypatch.setattr(health, "read_sibling_callers", lambda since: {"a_job": (3, 40)})
     monkeypatch.setattr(health, "discover_units", lambda: [])
     monkeypatch.setattr(health, "read_unit_failures", lambda units: [])
     monkeypatch.setattr(health, "live_cgmem", lambda units: [])
@@ -1245,8 +1316,8 @@ def test_the_digest_prints_the_kalshi429_line(
     health.main()
     out = capsys.readouterr().out
     assert (
-        "KALSHI429  (host)  24h: hyxlab 2 (hyxlab-collect.service 2) | sibling family-books 3 x 429 of 40 requests | host 5"
-        in out
+        "KALSHI429  (host)  24h: hyxlab 2 (hyxlab-collect.service 2) | sibling 3 x 429 of 40 requests"
+        " (by caller: a_job 40 req / 3 x 429) | host 5" in out
     )
 
 
@@ -1567,7 +1638,7 @@ def test_the_digest_prints_sockthr_only_for_a_throttled_unit(
         lambda units: [_throttled(), _throttled("hyxlab-shadow.service", 0)],
     )
     monkeypatch.setattr(health, "read_kalshi_429", lambda: {})
-    monkeypatch.setattr(health, "read_sibling_429", lambda since: (0, 0))
+    monkeypatch.setattr(health, "read_sibling_callers", lambda since: {})
     monkeypatch.setattr(health, "discover_units", lambda: [])
     monkeypatch.setattr(health, "read_unit_failures", lambda units: [])
     monkeypatch.setattr(health, "journal_floor", lambda: None)
