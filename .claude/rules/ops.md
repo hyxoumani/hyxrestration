@@ -1130,6 +1130,13 @@
   03:30Z backup's block scan does it to one period a night (mistakes
   #270). Nothing is lost; no lever is available to a user unit here (`io`
   is not delegated to the user manager, the NVMe scheduler is `none`).
+  QA is not alone in those minutes: the sibling's
+  `hylshi-archive-reconcile.service` starts ~09:51Z daily and runs 13-22
+  min, and the one period under it BEFORE QA starts already holds
+  x1.13-2.00 the morning's baseline (9 days of 9; mistakes #275); flushes
+  of 14 s or more appear only where both run. STREAMHOLD's `a measured
+  daily cost of that run` is the pair's. Moving QA off the reconcile is
+  the untaken lever.
   Read the STREAMHOLD row's `N of them overlap a batch run of ours (...)`
   and `K of them overlap a sweep's long write burst on the same device`
   (the two longest QA-window flushes also sat under 94-142 s poly bursts;

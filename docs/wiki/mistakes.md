@@ -5678,6 +5678,37 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+275. **2026-12-04 10:15Z -- #270 charged to our QA run a cost the
+    sibling's daily reconcile shares, and starts** (class: #187 and
+    #146 -- attribute after enumerating every tenant of the minutes,
+    not after finding the first one that fits). #270 read the stream's
+    held seconds per 300 s period at x1.3-2.3 "inside QA's eleven
+    minutes on eight days of eight" and STREAMHOLD has said `a measured
+    daily cost of that run` since. `hylshi-archive-reconcile.service`
+    starts 09:50:42-09:52:53Z every day and runs 13-22 minutes (12G
+    memory peak, ~58 min of CPU, a 31-42 s hold of `writer.lock` near
+    its end), so it is under way when QA starts at 10:00Z and the two
+    were never apart in #270's sample. Read over the nine days of
+    11-22..12-04 with all three journals present, each period placed
+    by its overlap with the two units' own start and stop lines: the
+    ONE period that lies under the reconcile and before QA holds
+    x1.13-2.00 the morning's baseline (median x1.32; 33.0-59.4 s
+    against 26.7-38.8; worst flush 2.7-10.2 s), nine days of nine
+    above it; the periods under QA hold x1.42-2.44 (median x1.76),
+    lowest on the three days QA outlived the reconcile by 20+ minutes
+    (11-24 x1.42, 12-02 x1.55, 11-29 x1.73). Flushes of 14 s or more
+    appear only where both run (11-22 14.6, 11-25 18.7, 12-03 22.6,
+    12-04 14.7 s). So neither is the whole of it, the long flushes are
+    the stack, and "no lever" was said about one tenant of two: QA's
+    timer is ours to move. NOT taken this pass (a timer move has a
+    reload hazard and 10:20Z has the sibling's dip): registered as the
+    next run's candidate -- QA at a time the reconcile is not running,
+    judged on worst flush in QA's window over 5 days against 14-23 s.
+    Rule (`ops.md`): **before writing "a daily cost of X" on a row,
+    list every unit of every project whose start line falls within 15
+    minutes of X's on the days sampled; a tenant that always
+    accompanies X is not controlled for by any number of days.**
+
 274. **2026-12-04 08:45Z -- the digest called every request on the
     sibling's governor `family-books` for 37 days, 14 hours of them
     after that collector had stopped** (class: #94 -- a field that
