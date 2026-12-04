@@ -982,6 +982,26 @@
   of each table it touched, ~123 MB whatever it inserted, growing with
   `book_events`. Size any bench of a write attach by the target's
   row-group count; a per-flush byte figure is stale a week later.
+- A write rate spends the DRIVE even while the disk has room: the digest's
+  `HOSTWEAR` row (since 2026-12-04, mistakes #273) is the archives' device's
+  since-boot writes from the root cgroup's `io.stat` (equal to
+  `/proc/diskstats`), per day and per year, against the model's rated
+  endurance (`health.RATED_ENDURANCE`; the 990 EVO Plus 2TB is 1,200 TB
+  over 5 y) -- `OVER THE WARRANTY'S PACE xN` is the rating spent inside the
+  warranty's term. First reading: `5.75 TB written in the 3.43 d since boot
+  = 1.68 TB/day = 612 TB/year ... spends in 2.0 y from new -- OVER THE
+  WARRANTY'S PACE x2.6 | by cgroup: user.slice 64.2%, ..., charged to no
+  cgroup 35.6% | hyxlab-stream.service 671 GB/day ... = 62% of
+  user.slice's`. `charged to no cgroup` is the kernel's own writeback
+  (btrfs metadata, DUP here, and log commits), not a missing tenant. The
+  row is a RATE since boot: wear to date is `sudo smartctl -a
+  /dev/nvme0n1` (`Percentage Used`, `Data Units Written`), the USER's.
+  `/proc/<pid>/io` `write_bytes` is charged when a page is dirtied,
+  whatever backs it -- a session whose child copied 509 GB to the NAS
+  reads as a 300 GB/day writer (inferred, not isolated: the three largest
+  live counters sum past `user.slice`'s device bytes only with that copy
+  in); take a cgroup's device bytes from `io.stat`, and a process's own
+  counter only for a process that writes locally.
 - `statvfs` free on btrfs is an estimate: a write fails ENOSPC when METADATA
   cannot grow (chunks full, no unallocated space for another), whatever
   `df` reads. The `HOSTFS` line ends with the split since 2026-11-15

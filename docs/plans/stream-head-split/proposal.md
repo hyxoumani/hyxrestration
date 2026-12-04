@@ -198,6 +198,19 @@ per sealed week -- seconds of hold, no chunked delete -- and what it buys
 is the hold (every reader's wait) and the file's growth, not the device
 writes.
 
+**What the split buys the DEVICE (added 2026-12-04, mistakes #273).** The
+bytes column above was read as a hold and never as wear. The NVMe took
+5.74 TB in the 3.43 d to 12-04 08:50Z: 1.68 TB/day, 612 TB/year, on a
+drive rated for 1,200 TB over five years (digest row `HOSTWEAR`). The
+unsplit daemon is 671 GB/day of that by its own counter -- 62% of
+everything `user.slice` wrote -- and its per-flush rewrite grows ~12
+GB/day per day of `book_events`, so unsplit it passes 1 TB/day by itself
+around the end of December. At a third of the bytes it is ~220 GB/day and
+stops growing with the archive (it follows the head, rolled weekly). The
+36% of device bytes charged to no cgroup (btrfs metadata, DUP) is not
+attributed; whether it falls with the daemon's bytes is read on `HOSTWEAR`
+the day after the split, from a boot or a sample that starts after it.
+
 ## Build order
 
 1. **BUILT 2026-12-03 on branch `stream-head-split`** (worktree

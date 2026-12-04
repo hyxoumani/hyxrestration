@@ -5678,6 +5678,56 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+273. **2026-12-04 08:50Z -- the stream daemon's device writes were
+    priced against two denominators and never against the drive**
+    (class: #139's mirror question and #156's tightest tenant -- a rate
+    on a shared resource read against everything except the limit it
+    spends). On 12-02 a pass measured the daemon writing ~630 GB/day
+    for an archive growing ~10 (x66), set it against the host's IO
+    stall ("not it") and against the device's total ("about a third of
+    everything written to the NVMe since boot, 2,588 GB in 40.3 h"),
+    put the first ratio on the digest's `ARCHBURN` row and stopped. A
+    total of 1.5 TB/day was on the page for two days and nobody asked
+    what the device is rated to take. Read 12-04 from the kernel's
+    counters, 3.43 d after boot: **5.74 TB written, 1.68 TB/day, 612
+    TB/year, on a Samsung 990 EVO Plus 2TB rated for 1,200 TB over a
+    5-year warranty -- 2.0 years from new at this rate, x2.6 the pace
+    that spends the rating in the warranty's term.** The root cgroup's
+    `io.stat` equals `/proc/diskstats` to the byte and splits it:
+    `user.slice` 64.2%, `system.slice` 0.3%, and **35.6% charged to no
+    cgroup** -- the kernel's own writeback, which on this box is btrfs
+    metadata (profile DUP, so every tree block is written twice) and
+    log commits; 48% in a 90 s live sample. Of `user.slice`'s 1,076
+    GB/day the stream daemon is 671 (62%); the next two live writers
+    are the sibling's `hylshi-rfq-recorder` (287 GB/day over 68 h) and
+    an interactive session's children (296 by the counter, under 150
+    once the 509 GB its `cp` sent to the NAS is taken out -- an
+    inference: `write_bytes` is charged at page dirtying whatever backs
+    the page, and the copy was not isolated). So the largest single term of this drive's wear is one
+    daemon of ours rewriting metadata, it grows ~12 GB/day per day with
+    `book_events`, and the only thing the repo had said about it was
+    that it was not the IO stall. What is NOT known: the wear to date
+    (`smartctl -a` needs root; no udisks on the box), and how much of
+    the 36% follows the daemon's 5,760 fsynced checkpoints a day -- no
+    reading separates it without an intervention, and the head split
+    (12-10) is that intervention. Fix: the digest prints **`HOSTWEAR`**
+    under `ARCHBURN` -- device and model, since-boot TB and TB/year,
+    the rated endurance for the model and the years this rate spends it
+    in (`OVER THE WARRANTY'S PACE xN`), the split by top-level cgroup
+    with the unattributed remainder named, and the stream daemon's rate
+    against `user.slice`'s (two counters, two spans, said). The device
+    is resolved from the mount table, not `st_dev` (btrfs reports an
+    anonymous device), and climbed from the partition to the whole
+    disk, because no cgroup line exists for a partition. 10 tests; 18
+    of 18 diffed mutants killed, the eighteenth only after the fixture
+    gained an NFS export whose last path component is a disk's name.
+    Rule (`ops.md`): **a write rate has a budget even when the disk has
+    room -- the device's rated endurance -- and a ratio against your
+    own output (x66) cannot see it. When an instrument first prints a
+    total for a shared resource, write down the resource's limit beside
+    it the same day, or the total is a number nobody can be alarmed
+    by.**
+
 272. **2026-12-04 02:39Z -- the unfiltered maker bracket had been
     unrunnable for an unknown number of days, and the first reading of a
     new population was filed under another one's name** (class: #124 and

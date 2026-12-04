@@ -1044,7 +1044,15 @@ as unreadable; neither is a zero. First live read 2026-10-28 08:50Z:
   scope was reading 48 MB/s). The digest's `ARCHBURN` row carries the
   reading since 2026-12-02 (`hyxlab-stream.service wrote N GB to the
   device in the H h of this run (... GB/day ...): xR the ... its archive
-  grew`). The lever is the archive's LAYOUT (a small head file the daemon
+  grew`). Priced against the DRIVE on 2026-12-04 (mistakes #273, the
+  digest's `HOSTWEAR` row): the device took 5.74 TB in the 3.43 d since
+  boot, 1.68 TB/day = 612 TB/year against a rated 1,200 TB over 5 years
+  (Samsung 990 EVO Plus 2TB) -- 2.0 years from new at this rate. By
+  top-level cgroup (`io.stat`): `user.slice` 64%, 36% charged to no
+  cgroup (btrfs's own metadata, DUP, and log commits); the stream daemon
+  is 62% of `user.slice`'s bytes, the largest single term. The head
+  split's "a third of the bytes" is therefore ~450 GB/day off a 1.68
+  TB/day device before any of the metadata share follows it. The lever is the archive's LAYOUT (a small head file the daemon
   flushes into, rolled into the big file once a day, makes the per-flush
   rewrite follow a day of row groups instead of the archive's), which
   moves every reader of `book_events` -- a design item, not taken.
