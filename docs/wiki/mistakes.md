@@ -5678,6 +5678,45 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+274. **2026-12-04 08:45Z -- the digest called every request on the
+    sibling's governor `family-books` for 37 days, 14 hours of them
+    after that collector had stopped** (class: #94 -- a field that
+    unions populations and is right only while one of them is the
+    whole; and #144/#145, a tenant enumerated by NAME). `KALSHI429`
+    has printed `sibling family-books N x 429 of M requests` since
+    10-28, from a trace read as counts of `slot` and `429` records.
+    Each record also carries `caller`, and the governor is shared by
+    every sibling job that calls Kalshi: over the 40 h to 12-04 08:45Z
+    the trace holds TWELVE callers -- `family_book_collector` 45,201
+    grants / 210 x 429, `trade_history_backfill` 8,271 / 1,
+    `coinrace_capture` 7,664 / 33, `lip_book_recorder` 5,311 / 0 and
+    eight more. Caught writing this run's first status entry: the
+    hourly table read `sibling 1667 / 2094 / 2067 req` at 05-07Z with
+    free space at 48-52 GB, under the 60 GB floor that ops.md says
+    stops the sibling's collector -- and `hylshi-family-books.service`
+    WAS failing at every tick; the grants were a backfill that started
+    05:15Z at ~1,400 an hour. So the 12-03 entries' `sibling at ~580/h`
+    was two other jobs (coinrace + lip book), not the collector slowed,
+    and ops.md's `a sibling -- in --kalshi429-hourly under 60 GB is
+    the collector refusing` was true only in hours when nothing else of
+    the sibling's ran. The #146 reading survives and is cleaner for it:
+    12-03 22Z..12-04 04Z is zero grants from ANY caller and our
+    collector took 3, 0, 1, 1, 6, 2, 2 x 429 in those seven hours. Fix:
+    `parse_sibling_callers` keys the trace by `caller` (a record with
+    none is `(no caller)`), the totals are its sum, and the row prints
+    `sibling N x 429 of M requests (by caller: A n req / k x 429, B
+    ..., C ..., +K more caller(s) ...)` -- the label `family-books` is
+    gone. Live: `sibling 164 x 429 of 39800 requests (by caller:
+    family_book_collector 20,099 req / 118 x 429, trade_history_backfill
+    7,397 req / 1 x 429, coinrace_capture 5,002 req / 24 x 429, +9 more
+    caller(s) 7,302 req / 21 x 429)`. 2 tests; 13 of 13 diffed mutants
+    killed, baseline asserted green inside the loop. NOT done: the
+    hourly and pairs views still print the sibling as one number. Rule
+    (`ops.md`): **a ledger written by a SHARED component is every
+    client's, and the name of the client you met first is not its
+    name. Before labelling a foreign log, list the distinct values of
+    whatever field identifies the writer.**
+
 273. **2026-12-04 08:50Z -- the stream daemon's device writes were
     priced against two denominators and never against the drive**
     (class: #139's mirror question and #156's tightest tenant -- a rate

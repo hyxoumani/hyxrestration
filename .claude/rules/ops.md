@@ -1096,8 +1096,13 @@
   `hyxlab-autoloop.service`, so it starts when our run ends. Its 5-minute
   `hylshi-family-books.service` refuses under the same 60 GB with exit 1
   and no output (12-03 18:35Z, the first tick at 59.95 GB; 12-02 15-21Z
-  to the tick): a sibling `--` in `--kalshi429-hourly` with the disk
-  under 60 GB is that, not its trace rotating. The 10:25-10:40Z dip was
+  to the tick). The sibling's governor trace is EVERY sibling job that
+  calls Kalshi, twelve callers on 12-04 (mistakes #274): with the
+  collector stopped the hourly `sibling` column still reads ~580 req
+  (`coinrace_capture` + `lip_book_recorder`) or ~2,000 (a
+  `trade_history_backfill` from 05:15Z), and `--` only when all are
+  idle. Read the digest's `KALSHI429` `by caller:` clause before calling
+  the sibling's number its collector. The 10:25-10:40Z dip was
   absent on both mornings read under 60 GB (11-29, 12-02).
 - The poly sweep's hold on `hyxlab.duckdb` is a SUM of statements: read
   the done line's `flush_steps_min` (`trades` = the dedup that decodes
