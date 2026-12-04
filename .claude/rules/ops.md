@@ -1095,7 +1095,17 @@
   and `K of them overlap a sweep's long write burst on the same device`
   (the two longest QA-window flushes also sat under 94-142 s poly bursts;
   a burst alone moves the worst flush 1.9 -> 3.4 s) and chase only
-  `overlap(s) none`. A rehearsal on reflink copies of the
+  `overlap(s) none`. A burst printed as `[lock wait behind <unit>] N s` is
+  a hold its holder never printed (the poly sweep prints its own flush at
+  60 s, the Kalshi sweep at 30): the digest read it from the line of the
+  sweep QUEUED behind it, so N is the queue, a lower bound on the hold
+  (12-03 10:34Z, 51 s behind the poly sweep under a 16.0 s flush). That
+  flush also sat inside the sibling's 10:20Z `loop-propose` dip: on the
+  three days it took 9-19 GB (11-26, 11-27, 12-03) the stream held 56-90 s
+  a period in 10:30-10:40Z against ~31 s an hour later, worst flush
+  12.3-16.0 s; on two days without it (11-29, 12-02) 46-59 s, worst
+  4.0-7.6 s. Read `fs_free_b=` across a long flush before calling a burst
+  its cause. A rehearsal on reflink copies of the
   stream archive is not "no daemon touched" either: each clone is
   0.5-2.4 s and each delete 0-7 s of filesystem-wide fsync stall (up to
   6.4 s on one stream flush) -- reuse ONE copy per rehearsal, and never
@@ -1357,4 +1367,6 @@
   on 12-01, 15:30Z..18:25Z (mistakes #263). `grep -c '"dropped"' data/collect_spool.jsonl`
   is the loss; the drain has 60 s a cycle (`DRAIN_BUDGET_S`), so a long
   spool lands over several cycles after the disk comes back -- read the
-  collector line's drained/remaining counts, not yet measured at this depth.
+  collector line's drained/remaining counts. Measured at a depth of 80 on
+  12-02 01:11Z: 54 files (363,096 rows) in the first cycle's budget, 26 in
+  the next, ~1.1 s a file -- so a full 288-file spool is six cycles, 30 min.
