@@ -1163,6 +1163,69 @@ def test_select_markets_ignores_deltas_outside_the_window(tmp_path):
     assert top == ["KXHIGHNY-26JUL13-B84.5"]
 
 
+class _Recording:
+    """A connection that remembers every statement it was handed."""
+
+    def __init__(self, conn):
+        self.conn, self.sql = conn, []
+
+    def execute(self, sql, params=None):
+        self.sql.append(sql)
+        return self.conn.execute(sql, params or [])
+
+
+def test_select_markets_never_joins_the_tape_to_the_book(tmp_path, monkeypatch):
+    """12-03's window held 222.6M prints over 19.6M distinct markets and the
+    one-statement EXISTS died at the archive pool. The selection ranks the
+    tape, then probes the book for the ranked candidates only -- and when a
+    page of candidates carries too few deltas it reads the next, larger
+    page rather than returning short."""
+    from simulator import queuescore
+
+    db = tmp_path / "s.duckdb"
+    store = StreamStore(db)
+    # Five markets with tape and book: 6, 5, 4, 3, 2 prints, in rank order.
+    booked = [f"KXHIGHNY-26JUL13-B8{i}.5" for i in range(5)]
+    seq = 10
+    for rank, mid in enumerate(booked):
+        _tape_market(store, mid, seq)
+        for j in range(5 - rank):
+            store.append_trades(
+                _trade(mid, seq + 3 + j, T0 + timedelta(seconds=40 + j), "0.4000", "5.00", "no")
+            )
+        seq += 20
+    # Three with MORE prints than any of them and no book at all, and one
+    # tied with the last booked market on prints: the id breaks the tie.
+    for k in range(3):
+        for j in range(9):
+            store.append_trades(
+                _trade(f"KXMVE-PARLAY{k}", seq + j, T0 + timedelta(seconds=j), "0.4", "5.00", "no")
+            )
+        seq += 20
+    # A book IMAGE is not a delta: the best-printed market stays unselectable.
+    store.append_events(_image("KXMVE-PARLAY0", seq, T0))
+    seq += 20
+    tied = "KXHIGHAUS-26JUL13-B70.5"
+    _tape_market(store, tied, seq)
+    store.append_trades(_trade(tied, seq + 5, T0 + timedelta(seconds=50), "0.4", "5.00", "no"))
+    store.flush()
+
+    monkeypatch.setattr(queuescore, "SELECT_CANDIDATES_PER_MARKET", 1)
+    conn = _Recording(duckdb.connect(str(db), read_only=True))
+    since = T0 - timedelta(minutes=1)
+    top = select_markets(conn, since, top_n=2)
+    assert top == booked[:2]
+    # Page 1 was the two best-printed markets, both bookless: a second round ran.
+    assert len(conn.sql) == 4, conn.sql
+    assert not [q for q in conn.sql if "stream_trades" in q and "book_events" in q]
+    for q in conn.sql:
+        assert "venue='kalshi'" in q and "recv_ts > ?" in q, q
+    # Asked for more than exist: every booked market, in rank order, tie on the id.
+    assert select_markets(conn, since, top_n=50) == [*booked[:4], tied, booked[4]]
+    assert select_markets(conn, since, top_n=5, series=["KXMVE"]) == []
+    conn.conn.close()
+
+
 def test_the_window_aggregate_stays_unbounded():
     """The one read in `main` that must NOT carry the #124 bound.
 

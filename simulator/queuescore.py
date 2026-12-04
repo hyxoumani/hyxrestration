@@ -779,35 +779,66 @@ def series_composition(orders: list[VirtualOrder]) -> dict[str, int]:
     return dict(sorted(comp.items(), key=lambda kv: -kv[1]))
 
 
+#: `select_markets` ranks this many candidates per requested market before it
+#: asks which of them carry deltas, and doubles the page while a page comes
+#: back short. 199 of the top 200 did on 2026-12-03, so one round is the rule.
+SELECT_CANDIDATES_PER_MARKET = 8
+
+
 def select_markets(conn, since: datetime, top_n: int, series: list[str] | None = None) -> list[str]:
     """Top-N Kalshi markets by stream-print count in the window that also
     carry L2 deltas (a bracket needs both tape and book). When `series` is
     given, restrict to markets whose series prefix (before the first '-')
     is in that set — this is how a bracket targets a non-weather category
-    to close the coverage gap noted in the module docstring."""
-    # The EXISTS is bounded to the venue and the window ON PURPOSE. Without
-    # the bound it is a correlated scan of the WHOLE book_events table,
-    # which the 2026-10-06 Polymarket ~1s full-book token (~580k rows/h)
-    # grows by ~14M rows/day: on 2026-10-15 the unbounded form spilled past
-    # the 16 GiB spill cap inside `select_markets` and the weather width-24
-    # bracket died (OutOfMemoryException) where the same command had held
-    # the archive 32s on 10-07. `score_market` reads deltas only inside the
-    # window anyway, so a market whose deltas all pre-date `since` was never
-    # scoreable -- the bound changes cost, not the selected set.
-    sql = (
-        "SELECT t.market_id FROM stream_trades t WHERE t.venue='kalshi'"
-        " AND t.recv_ts > ? AND EXISTS (SELECT 1 FROM book_events b"
-        "   WHERE b.venue='kalshi' AND b.market_id = t.market_id"
-        "   AND b.kind='delta' AND b.recv_ts > ?)"
-    )
-    params: list = [since, since]
+    to close the coverage gap noted in the module docstring.
+
+    Ties in print count break on the market id, so two runs over one slot
+    select one set."""
+    # TWO statements, never a join of the two tables. Until 2026-12-04 this
+    # was one `stream_trades ... WHERE EXISTS (SELECT 1 FROM book_events ...)`
+    # and the unfiltered form died in 20 s at the 1 GiB archive pool
+    # (`OutOfMemoryException: failed to pin block`, slot of 12-03, 336 h):
+    # the window held 222.6M Kalshi prints over 19,614,985 DISTINCT markets
+    # -- the parlay tickers, each its own market -- and a semi-join has to
+    # hold one side of that. Ranked first and probed second, on the same
+    # slot under the same pool: 11.8 s for the ranking, 33.6 s for the probe
+    # of 200 candidates, anon RSS 2.5 GB at the end. Same selected set: a
+    # market is taken in rank order iff it has a delta in the window.
+    #
+    # Both statements keep the venue and the window bound ON PURPOSE.
+    # Without it the probe scans the WHOLE book_events table (2026-10-15:
+    # the unbounded form spilled past the 16 GiB spill cap and the weather
+    # width-24 bracket died where the same command had held the archive 32s
+    # on 10-07). `score_market` reads deltas only inside the window anyway,
+    # so a market whose deltas all pre-date `since` was never scoreable --
+    # the bound changes cost, not the selected set.
+    rank = "SELECT t.market_id FROM stream_trades t WHERE t.venue='kalshi' AND t.recv_ts > ?"
+    rank_params: list = [since]
     if series:
         placeholders = ",".join("?" for _ in series)
-        sql += f" AND split_part(t.market_id, '-', 1) IN ({placeholders})"
-        params.extend(series)
-    sql += " GROUP BY 1 ORDER BY count(*) DESC LIMIT ?"
-    params.append(top_n)
-    return [r[0] for r in conn.execute(sql, params).fetchall()]
+        rank += f" AND split_part(t.market_id, '-', 1) IN ({placeholders})"
+        rank_params.extend(series)
+    rank += " GROUP BY 1 ORDER BY count(*) DESC, t.market_id LIMIT ? OFFSET ?"
+    chosen: list[str] = []
+    offset, page = 0, max(1, top_n * SELECT_CANDIDATES_PER_MARKET)
+    while len(chosen) < top_n:
+        cands = [r[0] for r in conn.execute(rank, [*rank_params, page, offset]).fetchall()]
+        if not cands:
+            break
+        marks = ",".join("?" for _ in cands)
+        have = {
+            r[0]
+            for r in conn.execute(
+                "SELECT DISTINCT b.market_id FROM book_events b WHERE b.venue='kalshi'"
+                f" AND b.kind='delta' AND b.recv_ts > ? AND b.market_id IN ({marks})",
+                [since, *cands],
+            ).fetchall()
+        }
+        chosen.extend(m for m in cands if m in have)
+        if len(cands) < page:
+            break
+        offset, page = offset + page, page * 2
+    return chosen[:top_n]
 
 
 def fetch_gaps(conn, since: datetime) -> list:
