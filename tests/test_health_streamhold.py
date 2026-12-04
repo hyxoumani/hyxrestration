@@ -306,3 +306,71 @@ def test_long_flushes_are_also_placed_against_the_sweeps_write_bursts(monkeypatc
     assert (
         "; overlap with the sweeps' write bursts UNREAD (journal unreadable); 1 overlap" in unread
     )
+
+
+#: The Kalshi sweep's own line of 12-03 10:34:49Z, re-dated onto the fixture day.
+_LOCK_WAIT = (
+    "2026-11-18T10:34:49+00:00 hyz python[2871319]: [burst] long lock wait: queued 51.1s on"
+    " writer.lock; last holder hyxlab-poly-sweep.service pid=3433422 since"
+    " 2026-11-18T10:33:58.420579+00:00"
+)
+
+
+def test_a_hold_under_the_holders_own_print_floor_is_placed_by_the_queue_behind_it(monkeypatch):
+    """12-03 10:34:11Z: a 16.0 s flush under a 51 s poly flush, which is below
+    the poly sweep's 60 s floor and printed nothing. The Kalshi sweep queued
+    behind it did, when it won the lock: [print - queued, print] was held."""
+    bursts = health.parse_sweep_bursts([*_BURSTS, _LOCK_WAIT])
+    assert [(b.tag, b.behind, f"{b.end:%H:%M:%S}", b.held_s) for b in bursts][-1] == (
+        "lock wait",
+        "hyxlab-poly-sweep.service",
+        "10:34:49",
+        51.1,
+    )
+    runs = health.parse_batch_run_windows(_RUNS)
+    hold = _longs(monkeypatch, ("10:08:46", 22.6), ("10:10:45", 16.7), ("10:34:11", 16.0))
+    line = health.stream_hold_line(hold, runs=runs, bursts=bursts)
+    assert line.endswith(
+        "; 2 of them overlap a sweep's long write burst on the same device ([poly] 94 s ending"
+        " 11-18 10:09:02Z, [lock wait behind hyxlab-poly-sweep.service] 51 s ending 11-18"
+        " 10:34:49Z: not sufficient alone, #270); none left to chase"
+    ), line
+    # The queue is [10:33:57.9, 10:34:49]: touching either end is not overlapping.
+    for clock, inside in (
+        ("10:33:57", False),
+        ("10:33:58", True),
+        ("10:35:04", True),
+        ("10:35:05", False),
+    ):
+        got = health.stream_hold_line(_longs(monkeypatch, (clock, 16.0)), runs=[], bursts=bursts)
+        assert ("lock wait behind" in got) is inside, (clock, got)
+
+
+def test_a_holders_own_line_outranks_a_queuers_line_about_the_same_hold(monkeypatch):
+    """A 94 s poly flush prints its own line AND makes the other sweep queue:
+    one hold, named once, by the holder. A holder record naming no unit is
+    said so rather than printed as a unit."""
+    queued = (
+        "2026-11-18T10:09:03+00:00 hyz python[2871319]: [burst] long lock wait: queued 80.0s on"
+        " writer.lock; last holder hyxlab-poly-sweep.service pid=3433422 since x"
+    )
+    hold = _longs(monkeypatch, ("10:08:46", 22.6))
+    both = health.parse_sweep_bursts([*_BURSTS, queued])
+    got = health.stream_hold_line(hold, runs=[], bursts=both)
+    assert "[poly] 94 s ending 11-18 10:09:02Z:" in got and "lock wait" not in got, got
+    unnamed = health.parse_sweep_bursts(
+        [queued.replace("hyxlab-poly-sweep.service pid=3433422 since x", "holder unrecorded")]
+    )
+    got = health.stream_hold_line(hold, runs=[], bursts=unnamed)
+    assert "([lock wait behind an unrecorded holder] 80 s ending 11-18 10:09:03Z:" in got, got
+
+
+def test_the_burst_reader_asks_every_unit_that_queues_on_the_writer_lock(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        health, "_journal_hourly", lambda args, hours: seen.setdefault("args", args) and ""
+    )
+    assert health.read_sweep_bursts() == []
+    units = [seen["args"][i + 1] for i, a in enumerate(seen["args"]) if a == "-u"]
+    assert set(health.SWEEP_UNITS) <= set(units) and "hyxlab-breadth.service" in units
+    assert "--grep=long flush: held|long write burst: held|long lock wait: queued" in seen["args"]

@@ -1216,11 +1216,44 @@ _SWEEP_BURST_RE = re.compile(
 )
 
 
+# Each sweep prints its OWN hold only past its own floor, and the floors differ:
+# `poly_sweep.LONG_FLUSH_S` is 60 s, `sweep.LONG_BURST_S` 30. A poly flush that
+# held `writer.lock` for 51 s (12-03 10:33:58Z) printed nothing, and the 16.0 s
+# stream flush under it read `overlap(s) none -- chase those` on two passes.
+# The hold was in the journal all along, from the other side: the Kalshi sweep
+# queued behind it prints `sweep._note_lock_wait`'s line when the flock is WON,
+# so [print - queued, print] is a span somebody else held the writer lock.
+# A witness of last resort -- it exists only when another writer was waiting --
+# so it is consulted only for a flush no sweep's own line covers.
+#: `[burst] long lock wait: queued 51.1s on writer.lock; last holder
+#: hyxlab-poly-sweep.service pid=3433422 since 2026-12-03T10:33:58.420579+00:00`
+_LOCK_WAIT_RE = re.compile(
+    r" \[burst\] long lock wait: queued ([0-9.]+)s on \S+; last holder (\S*)"
+)
+#: The units whose bursts queue on `data/writer.lock` and print that line.
+LOCK_WAIT_UNITS = (
+    "hyxlab-sweep.service",
+    "hyxlab-poly-sweep.service",
+    "hyxlab-breadth.service",
+    "hyxlab-tradepass.service",
+)
+
+
 @dataclass(frozen=True)
 class SweepBurst:
     tag: str
     end: datetime
     held_s: float
+    #: Set on a queuer's `long lock wait` line only: the unit it queued behind
+    #: ("" when the holder record named none). `held_s` is then the QUEUE, a
+    #: lower bound on the holder's hold.
+    behind: str | None = None
+
+    @property
+    def label(self) -> str:
+        if self.behind is None:
+            return f"[{self.tag}]"
+        return f"[lock wait behind {self.behind or 'an unrecorded holder'}]"
 
 
 def parse_sweep_bursts(lines: list[str] | str) -> list[SweepBurst]:
@@ -1231,19 +1264,25 @@ def parse_sweep_bursts(lines: list[str] | str) -> list[SweepBurst]:
     out = []
     for line in lines:
         ts = _short_iso_ts(line)
-        m = _SWEEP_BURST_RE.search(line)
-        if ts is None or m is None:
+        if ts is None:
             continue
-        out.append(SweepBurst(m.group(1) or m.group(3), ts, float(m.group(2) or m.group(4))))
+        m = _SWEEP_BURST_RE.search(line)
+        if m is not None:
+            out.append(SweepBurst(m.group(1) or m.group(3), ts, float(m.group(2) or m.group(4))))
+            continue
+        w = _LOCK_WAIT_RE.search(line)
+        if w is not None:
+            unit = w.group(2) if w.group(2).endswith(".service") else ""
+            out.append(SweepBurst("lock wait", ts, float(w.group(1)), behind=unit))
     return out
 
 
 def read_sweep_bursts(hours: int = STREAMFLOW_WINDOW_H) -> list[SweepBurst] | str:
     text = _journal_hourly(
         [
-            *[a for u in SWEEP_UNITS for a in ("-u", u)],
+            *[a for u in LOCK_WAIT_UNITS for a in ("-u", u)],
             "--utc",
-            "--grep=long flush: held|long write burst: held",
+            "--grep=long flush: held|long write burst: held|long lock wait: queued",
             "-o",
             "short-iso",
         ],
@@ -1266,15 +1305,17 @@ def _sweep_burst_clause(
     seen: list[SweepBurst] = []
     for i, (end, held) in enumerate(long_at):
         start = end - timedelta(seconds=held)
-        for b in bursts:
-            if start < b.end and end > b.end - timedelta(seconds=b.held_s):
-                hit.add(i)
-                if b not in seen:
-                    seen.append(b)
+        over = [b for b in bursts if start < b.end and end > b.end - timedelta(seconds=b.held_s)]
+        # A holder's own line outranks a queuer's line about the same hold.
+        own = [b for b in over if b.behind is None]
+        for b in own or over:
+            hit.add(i)
+            if b not in seen:
+                seen.append(b)
     if not hit:
         return "", hit
     named = ", ".join(
-        f"[{b.tag}] {b.held_s:.0f} s ending {b.end:%m-%d %H:%M:%SZ}" for b in seen[:3]
+        f"{b.label} {b.held_s:.0f} s ending {b.end:%m-%d %H:%M:%SZ}" for b in seen[:3]
     )
     more = f", +{len(seen) - 3} more" if len(seen) > 3 else ""
     return (
