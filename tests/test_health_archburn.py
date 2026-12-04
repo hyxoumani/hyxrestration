@@ -114,7 +114,7 @@ def test_the_digest_prints_the_row_from_the_one_renderer(capsys, monkeypatch) ->
     names = [ln.split()[0] for ln in rows]
     assert names.count("ARCHBURN") == 1
     i = names.index("ARCHBURN")
-    assert (names[i - 1], names[i + 1]) == ("ENOSPC", "RAWFRAMES")
+    assert (names[i - 1], names[i + 1]) == ("ENOSPC", "HOSTWEAR")
     assert rows[i].startswith("ARCHBURN   (host)")
     # The free space is the HOSTFS reading of the same run, not a second stat.
     assert health.archive_burn_line(burns, 8 * GB) in rows[i]

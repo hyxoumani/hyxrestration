@@ -2400,6 +2400,187 @@ def unit_writes_clause(
     )
 
 
+# --- HOSTWEAR: what the box WRITES to the device the archives live on ---------
+# ARCHBURN priced the stream daemon's writes against its archive's growth
+# (x65) and stopped there: nothing priced them against the DEVICE. Measured
+# 2026-12-04 08:50Z, 3.43 d after boot: the kernel's counters put 5.74 TB on
+# `nvme0n1` (1.68 TB/day, 612 TB/year) against the 1,200 TB the drive is
+# rated to take over a 5-year warranty -- x2.5 the pace that spends the rating
+# in the warranty's term. The root cgroup's `io.stat` equals `/proc/diskstats`
+# to the byte (38.26 = 38.26 MB/s over 90 s) and splits it by top-level
+# cgroup: `user.slice` 64%, `system.slice` 0.3%, and 36% charged to NO child
+# -- the kernel's own writeback, i.e. the filesystem's metadata (DUP on this
+# box, so written twice) and log commits. Of `user.slice`'s 1.07 TB/day the
+# stream daemon's own `/proc/<pid>/io` is 0.67. `io` is not delegated below
+# `user.slice`, so that last share is a process counter set against a cgroup
+# one, over different spans; the line names both. Wear TO DATE is SMART's
+# (`smartctl -a` needs root): the row prices a rate, never a remaining life.
+
+HOSTWEAR_PATH = "data"  # the directory whose filesystem's device is priced
+HOSTWEAR_MIN_SPAN_H = 6.0  # a younger boot is its boot-time writes, not a rate
+# Rated endurance by `/sys/class/block/<dev>/device/model`: (TB written,
+# warranty years). Samsung's warranty table, read 2026-12-04: 990 EVO Plus
+# 600 / 1,200 / 2,400 TB for 1 / 2 / 4 TB, five years, whichever comes first.
+RATED_ENDURANCE: dict[str, tuple[int, int]] = {
+    "Samsung SSD 990 EVO Plus 1TB": (600, 5),
+    "Samsung SSD 990 EVO Plus 2TB": (1200, 5),
+    "Samsung SSD 990 EVO Plus 4TB": (2400, 5),
+}
+
+
+@dataclass(frozen=True)
+class DeviceWrites:
+    """Bytes written to one whole block device since boot, by top-level
+    cgroup. `by_child` holds every child of the cgroup root that wrote to it;
+    `total_b` minus their sum was charged to no child (the kernel's own)."""
+
+    name: str
+    model: str
+    days: float
+    total_b: int
+    by_child: dict[str, int] = field(default_factory=dict)
+
+
+def block_device_of(
+    path: str | Path, mountinfo: str, sys_block: Path = Path("/sys/class/block")
+) -> tuple[str, str] | None:
+    """(name, "MAJ:MIN") of the WHOLE disk under the filesystem holding
+    `path`; None when the mount's source is not a block device this can
+    resolve. `st_dev` cannot answer it: btrfs reports an anonymous device."""
+    target = os.path.realpath(path)
+    best: tuple[int, str] | None = None
+    for line in mountinfo.splitlines():
+        head, sep, tail = line.partition(" - ")
+        fields, rest = head.split(), tail.split()
+        if not sep or len(fields) < 5 or len(rest) < 2:
+            continue
+        mnt = fields[4]
+        inside = mnt == "/" or target == mnt or target.startswith(mnt.rstrip("/") + "/")
+        # Longest mount point wins; of two mounts on one point the LATER line
+        # is the one on top (an autofs trigger under the real mount).
+        if inside and (best is None or len(mnt) >= best[0]):
+            best = (len(mnt), rest[1])
+    if best is None or not best[1].startswith("/dev/"):
+        return None
+    try:
+        node = (sys_block / os.path.basename(best[1])).resolve(strict=True)
+    except OSError:
+        return None
+    whole = node.parent if (node / "partition").exists() else node
+    devno = (_read(whole / "dev") or "").strip()
+    return (whole.name, devno) if devno else None
+
+
+def parse_io_stat(text: str, devno: str) -> int | None:
+    """`wbytes` of `devno`'s line in a cgroup `io.stat`; None when the cgroup
+    has no line for the device (it never touched it, or `io` is not on)."""
+    for line in text.splitlines():
+        dev, _, rest = line.partition(" ")
+        if dev != devno:
+            continue
+        for kv in rest.split():
+            k, _, v = kv.partition("=")
+            if k == "wbytes" and v.isdigit():
+                return int(v)
+    return None
+
+
+def read_device_writes(
+    path: str | Path = HOSTWEAR_PATH,
+    root: Path = CGROUP_ROOT,
+    proc: Path = Path("/proc"),
+    sys_block: Path = Path("/sys/class/block"),
+) -> DeviceWrites | None:
+    """The device under `path`'s filesystem, its since-boot writes from the
+    root cgroup's `io.stat` and each child's share. None when any of the
+    device, the counter or the uptime is unread -- never a zero."""
+    dev = block_device_of(path, _read(proc / "self" / "mountinfo") or "", sys_block)
+    if dev is None:
+        return None
+    name, devno = dev
+    total = parse_io_stat(_read(root / "io.stat") or "", devno)
+    uptime = (_read(proc / "uptime") or "").split()
+    if total is None or not uptime:
+        return None
+    try:
+        days = float(uptime[0]) / 86400
+        children = sorted(p for p in root.iterdir() if p.is_dir())
+    except (OSError, ValueError):
+        return None
+    by_child: dict[str, int] = {}
+    for child in children:
+        wrote = parse_io_stat(_read(child / "io.stat") or "", devno)
+        if wrote:
+            by_child[child.name] = wrote
+    model = (_read(sys_block / name / "device" / "model") or "").strip()
+    return DeviceWrites(name, model, days, total, by_child)
+
+
+def device_writes_line(
+    d: DeviceWrites | None,
+    stream: UnitWrites | None = None,
+    rated: dict[str, tuple[int, int]] | None = None,
+    min_span_h: float = HOSTWEAR_MIN_SPAN_H,
+) -> str:
+    """Pure. The device's since-boot write rate, the rated endurance it
+    spends (by model, when one is on file), who the bytes were charged to,
+    and the stream daemon's rate against `user.slice`'s."""
+    if d is None:
+        return (
+            "device writes unread (no block device under the archive's filesystem, "
+            "or no io.stat at the cgroup root)"
+        )
+    label = f"{d.name} ({d.model})" if d.model else d.name
+    if d.days * 24 < min_span_h or d.total_b <= 0:
+        return (
+            f"{label}: unresolved ({d.total_b / 1e12:.2f} TB written, "
+            f"booted only {d.days * 24:.1f} h ago)"
+        )
+    per_day = d.total_b / d.days
+    parts = [
+        f"{label}: {d.total_b / 1e12:.2f} TB written in the {d.days:.2f} d since boot = "
+        f"{per_day / 1e12:.2f} TB/day = {per_day * 365 / 1e12:.0f} TB/year"
+    ]
+    rating = (RATED_ENDURANCE if rated is None else rated).get(d.model)
+    if rating is None:
+        parts[0] += "; no rated endurance on file for this model"
+    else:
+        tbw, years = rating
+        spend_y = tbw * 1e12 / (per_day * 365)
+        pace = years / spend_y
+        verdict = (
+            f"OVER THE WARRANTY'S PACE x{pace:.1f}"
+            if pace > 1
+            else f"inside the warranty's pace (x{pace:.1f})"
+        )
+        parts[0] += (
+            f"; rated {tbw:,} TB written over {years} y, which this rate spends in "
+            f"{spend_y:.1f} y from new -- {verdict}; wear to date is SMART's "
+            "(`smartctl -a`, root), a rate is all this row reads"
+        )
+    charged = sum(d.by_child.values())
+    shares = [
+        f"{name} {100 * b / d.total_b:.1f}%"
+        for name, b in sorted(d.by_child.items(), key=lambda kv: -kv[1])
+    ]
+    shares.append(
+        f"charged to no cgroup {100 * max(0, d.total_b - charged) / d.total_b:.1f}% "
+        "(the kernel's own writeback: filesystem metadata and log commits)"
+    )
+    parts.append("by cgroup: " + ", ".join(shares))
+    user_b = d.by_child.get("user.slice")
+    measured = stream is not None and stream.wrote_b is not None and stream.hours is not None
+    if measured and user_b and stream.hours >= STREAMWRITES_MIN_SPAN_H:
+        s_day = max(0, stream.wrote_b - stream.cancelled_b) / stream.hours * 24
+        u_day = user_b / d.days
+        parts.append(
+            f"{stream.unit} {s_day / 1e9:.0f} GB/day over its {stream.hours:.1f} h run = "
+            f"{100 * s_day / u_day:.0f}% of user.slice's {u_day / 1e9:.0f} GB/day since boot "
+            "(a process counter against a cgroup one, over different spans)"
+        )
+    return " | ".join(parts)
+
+
 @dataclass(frozen=True)
 class HoldReading:
     """Hold per poll and duty cycle over one span of a single shadow run."""
@@ -7229,10 +7410,16 @@ def main() -> None:
         flush=True,
     )
     burns = read_archive_burns(now)
+    stream_writes = read_unit_writes()
     print(
         f"{'ARCHBURN':<10} {'(host)':<{width}}  "
         f"{archive_burn_line(burns, hostfs.free_b)} | "
-        f"{unit_writes_clause(read_unit_writes(), burns)}",
+        f"{unit_writes_clause(stream_writes, burns)}",
+        flush=True,
+    )
+    print(
+        f"{'HOSTWEAR':<10} {'(host)':<{width}}  "
+        f"{device_writes_line(read_device_writes(), stream_writes)}",
         flush=True,
     )
     print(
