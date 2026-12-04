@@ -1489,8 +1489,10 @@ as unreadable; neither is a zero. First live read 2026-10-28 08:50Z:
   HOST's bucket just after one of our requests, so `under_100` counts
   the moments the next request from anyone on the box, the collector's
   `/markets` included, was about to be refused. First live reading
-  (21:17Z, scratch): a ladder window `min 506 mean 548`, then a weather
-  series across the `*:2/5` breadth tick `min 37 mean 306`. What the
+  (21:16-21:17Z, scratch): a ladder window `min 506 mean 548`, then a
+  weather series whose 30 tapes ended one second into the 21:17:00Z
+  breadth tick, `min 37 mean 306` -- whose draw the 37 was is not
+  attributed. What the
   batch does NOT change is the sweep's request RATE inside its hours
   (tapes run back to back at the same 0.35 s pause), so the collector's
   429s per sweep-hour should stay at 17-40; the sweep's hours fall from

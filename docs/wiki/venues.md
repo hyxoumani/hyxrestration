@@ -71,8 +71,8 @@ markets/candles are unrecoverable. Streams are unrecoverable everywhere.
   21:10-21:14Z 12-04).** Method: a costed request (`/markets/trades`,
   50) before and after the request under test, from a full bucket; the
   second reading's shortfall against the 200/s refill is what the middle
-  request took (a 60-80 ms sleep in its place reads 0-1, 14 of 16; the
-  rest 10-11, another tenant's draw mostly refilled). Ten DISTINCT
+  request took (a 60-80 ms sleep in its place reads 0-1, 13 of 16; the
+  other three 10-11, another tenant's draw mostly refilled). Ten DISTINCT
   `/markets?series_ticker=X&status=settled` queries: 50, 90, 71, 70, 81,
   70, 1, 70, 61, 60. One such query REPEATED eight times: 51, then 10,
   10, 11, 0, 11, 11, 10. Distinct `status=open` queries: 50-61 on 3 of
