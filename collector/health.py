@@ -1135,14 +1135,33 @@ def parse_stream_hold(lines: list[str] | str) -> StreamHold | None:
 # and a unit that completes more often than a batch unit does -- the 5-minute
 # writers, a minute apiece -- is left out by its COUNT in the window, not by
 # a list of names that the next timer would not be on.
+#
+# The same journal holds every OTHER user unit's runs, and until 2026-12-04
+# the reader matched `hyxlab-` alone. The sibling's
+# `hylshi-archive-reconcile.service` starts ~09:51Z daily and runs 13-22 min:
+# the one stats period under it BEFORE QA starts already holds x1.13-2.00 the
+# morning's baseline on nine days of nine, and flushes of 14 s or more appear
+# only where it and QA both run (mistakes #275). The row said `overlap a
+# batch run of ours (hyxlab-qa.service ...)` and stopped, which is how #270
+# came to call the pair's cost QA's. Every completed service run in the user
+# manager's journal is read now, under the same two filters, and a run that
+# is not a hyxlab unit is named in its own clause -- with how many of those
+# flushes a run of ours covers too. A flush only such a run covers is PLACED,
+# not excused: it leaves `chase those` because it has an address to read.
+#
+# One filter is new and applies to both populations: a run SHORTER than the
+# hold it would be paired with is not an address. The wider read brings in
+# transient units that live for a second (`run-p*.service`, 0.7 s), and a
+# 20 s hold is not explained by one of those starting inside it; the cost of
+# the rule is the conservative one -- the flush stays in `chase those`.
 
 #: The longest run that counts as an explanation.
 BATCH_RUN_MAX_S = 3600.0
 #: More completed runs than this in the window is a cadence, not a batch unit.
 BATCH_RUN_MAX_N = 6
-_RUN_CONSUMED_RE = re.compile(
-    r"\s(hyxlab-[\w@-]+\.service): Consumed .*? over (.+?) wall clock time"
-)
+#: The unit-name prefix that makes a run one of OURS (`scripts/systemd/`).
+OWN_UNIT_PREFIX = "hyxlab-"
+_RUN_CONSUMED_RE = re.compile(r"\s([\w@.:\\-]+\.service): Consumed .*? over (.+?) wall clock time")
 
 
 @dataclass(frozen=True)
@@ -1151,14 +1170,20 @@ class BatchRunWindow:
     start: datetime
     end: datetime
 
+    @property
+    def ours(self) -> bool:
+        return self.unit.startswith(OWN_UNIT_PREFIX)
+
 
 def parse_batch_run_windows(
     lines: list[str] | str, exclude: tuple[str, ...] = (STREAMFLOW_UNIT,)
 ) -> list[BatchRunWindow]:
     """Pure: systemd's `<unit>: Consumed ... over <wall> wall clock time` lines
-    (`-o short-iso`) -> the completed runs that can explain a long flush. The
-    line is written when the run's cgroup is released, so its stamp is the
-    run's end and the wall clock it prints reaches back to the start."""
+    (`-o short-iso`) -> the completed runs that can explain a long flush, ours
+    and every other user unit's alike (`BatchRunWindow.ours` tells them
+    apart). The line is written when the run's cgroup is released, so its
+    stamp is the run's end and the wall clock it prints reaches back to the
+    start."""
     if isinstance(lines, str):
         lines = lines.splitlines()
     runs: dict[str, list[BatchRunWindow]] = {}
@@ -1189,7 +1214,7 @@ def read_batch_run_windows(hours: int = STREAMFLOW_WINDOW_H) -> list[BatchRunWin
     text = _journal_hourly(
         [
             "--utc",
-            r"--grep=hyxlab-.*\.service: Consumed .* wall clock time",
+            r"--grep=\.service: Consumed .* wall clock time",
             "-o",
             "short-iso",
         ],
@@ -1325,51 +1350,80 @@ def _sweep_burst_clause(
     )
 
 
+def _named_runs(by_run: dict[BatchRunWindow, int]) -> str:
+    # To the NEAREST minute: the start is the end's stamp minus a wall clock
+    # printed to the millisecond, so a run started on its 10:00:00 slot reads
+    # 09:59:59.7 and would print as 09:59Z.
+    half = timedelta(seconds=30)
+    return ", ".join(
+        f"{r.unit} {r.start + half:%m-%d %H:%MZ}-{r.end + half:%H:%MZ}"
+        + (f" x{n}" if n > 1 else "")
+        for r, n in sorted(by_run.items(), key=lambda kv: kv[0].start)
+    )
+
+
 def long_flush_overlap_clause(
     long_at: tuple[tuple[datetime, float], ...],
     runs: list[BatchRunWindow] | str | None,
     bursts: list[SweepBurst] | str | None = None,
 ) -> str:
-    """`; N of them overlap a batch run of ours (...); K of them overlap a
-    sweep's long write burst (...); M overlap none`. Empty when there is no
-    long flush or the caller read no runs; an unreadable journal is said,
-    never counted as "overlap none"."""
+    """`; N of them overlap a batch run of ours (...); J of them overlap a
+    batch run that is not a hyxlab unit (...), P of those under a run of ours
+    as well; K of them overlap a sweep's long write burst (...); M overlap
+    none`. Empty when there is no long flush or the caller read no runs; an
+    unreadable journal is said, never counted as "overlap none"."""
     if not long_at or runs is None:
         return ""
     if isinstance(runs, str):
         return "; overlap with our own batch runs UNREAD (journal unreadable)"
     burst_clause, in_burst = _sweep_burst_clause(long_at, bursts)
     by_run: dict[BatchRunWindow, int] = {}
-    alone = 0
+    by_other: dict[BatchRunWindow, int] = {}
+    paired = alone = 0
     for i, (end, held) in enumerate(long_at):
         start = end - timedelta(seconds=held)
-        # The SHORTEST overlapping run: the narrowest window is the address.
-        hits = [r for r in runs if start < r.end and end > r.start]
+        # A run shorter than the hold is not an address for it.
+        hits = [
+            r
+            for r in runs
+            if start < r.end and end > r.start and (r.end - r.start).total_seconds() >= held
+        ]
+        own = [r for r in hits if r.ours]
+        other = [r for r in hits if not r.ours]
+        # The SHORTEST overlapping run of each kind: the narrowest window is
+        # the address.
+        if own:
+            best = min(own, key=lambda r: r.end - r.start)
+            by_run[best] = by_run.get(best, 0) + 1
+        if other:
+            best = min(other, key=lambda r: r.end - r.start)
+            by_other[best] = by_other.get(best, 0) + 1
+            paired += bool(own)
         if not hits:
             alone += i not in in_burst
-            continue
-        best = min(hits, key=lambda r: r.end - r.start)
-        by_run[best] = by_run.get(best, 0) + 1
-    if not by_run and not in_burst:
+    other_clause = ""
+    if by_other:
+        both = (
+            f", {paired} of those under a run of ours as well -- there the cost is the"
+            " pair's (mistakes #275)"
+            if paired
+            else ""
+        )
+        other_clause = (
+            f"; {sum(by_other.values())} of them overlap a batch run that is not a hyxlab"
+            f" unit ({_named_runs(by_other)}){both}"
+        )
+    if not by_run and not by_other and not in_burst:
         return (
             f"; none of them overlaps a batch run of ours (up to {BATCH_RUN_MAX_S / 60:.0f} min)"
             f"{burst_clause}"
         )
     rest = f"; {alone} overlap(s) none -- chase those" if alone else "; none left to chase"
     if not by_run:
-        return f"; none of them overlaps a batch run of ours{burst_clause}{rest}"
-    # To the NEAREST minute: the start is the end's stamp minus a wall clock
-    # printed to the millisecond, so a run started on its 10:00:00 slot reads
-    # 09:59:59.7 and would print as 09:59Z.
-    half = timedelta(seconds=30)
-    named = ", ".join(
-        f"{r.unit} {r.start + half:%m-%d %H:%MZ}-{r.end + half:%H:%MZ}"
-        + (f" x{n}" if n > 1 else "")
-        for r, n in sorted(by_run.items(), key=lambda kv: kv[0].start)
-    )
+        return f"; none of them overlaps a batch run of ours{other_clause}{burst_clause}{rest}"
     return (
-        f"; {sum(by_run.values())} of them overlap a batch run of ours ({named}: a measured"
-        f" daily cost of that run, no lever found, mistakes #270){burst_clause}{rest}"
+        f"; {sum(by_run.values())} of them overlap a batch run of ours ({_named_runs(by_run)}:"
+        f" a measured daily cost of that run, mistakes #270){other_clause}{burst_clause}{rest}"
     )
 
 

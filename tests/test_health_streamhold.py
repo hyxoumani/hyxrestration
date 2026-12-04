@@ -178,8 +178,18 @@ def test_batch_run_windows_are_the_short_runs_of_units_that_run_rarely():
     assert len(hour) == 1
     over = health.parse_batch_run_windows([_consumed("05:00:00", "hyxlab-y.service", "1h 1s")])
     assert over == []
+    # Another project's unit is read too, and is told apart by its name.
     other = health.parse_batch_run_windows([_consumed("05:00:00", "hylshi-lake.service", "9min")])
-    assert other == [], "another project's unit is not ours to name"
+    assert [(r.unit, r.ours) for r in other] == [("hylshi-lake.service", False)]
+    assert all(r.ours for r in runs)
+    # A transient unit's escaped name is one token, not a truncated one.
+    odd = health.parse_batch_run_windows(
+        [
+            _consumed("05:00:00", "run-p12-i34.service", "9min"),
+            _consumed("06:00:00", "a@b.service", "1s"),
+        ]
+    )
+    assert [r.unit for r in odd] == ["run-p12-i34.service", "a@b.service"]
 
 
 def test_long_flushes_are_placed_against_our_own_batch_runs(monkeypatch):
@@ -197,7 +207,7 @@ def test_long_flushes_are_placed_against_our_own_batch_runs(monkeypatch):
     assert line.endswith(
         "LONG: 3 flush(es) held a whole 15 s period or more, longest 22.6 s at 11-18 10:08:46Z;"
         " 2 of them overlap a batch run of ours (hyxlab-qa.service 11-18 10:00Z-10:11Z x2: a"
-        " measured daily cost of that run, no lever found, mistakes #270); 1 overlap(s) none --"
+        " measured daily cost of that run, mistakes #270); 1 overlap(s) none --"
         " chase those"
     ), line
     # Without the runs the row is what it always was; unreadable is said, never "none".
@@ -245,6 +255,72 @@ def test_overlap_is_two_intervals_and_the_narrowest_run_is_the_address(monkeypat
     assert "(hyxlab-divergence.service 11-18 09:50Z-10:30Z:" in only
 
 
+#: The sibling's daily reconcile as the journal carries it (12-03: ended
+#: 10:14:33Z after 21min 39.953s), re-dated, plus its 5-minute collector and
+#: a one-second transient unit -- a cadence and a blip, neither an address.
+_OTHER_RUNS = [
+    _consumed("10:14:33", "hylshi-archive-reconcile.service", "21min 39.953s"),
+    *[_consumed(f"{h:02d}:00:01", "hylshi-family-books.service", "133ms") for h in range(7)],
+    _consumed("10:34:05", "run-p1229460-i9571261.service", "731ms"),
+    _consumed("10:34:12", "hyxlab-xvwatch.service", "9.2s"),
+]
+
+
+def test_a_run_that_is_not_ours_is_named_beside_the_run_of_ours_it_shares_a_flush_with(
+    monkeypatch,
+):
+    """12-03 with the journal's other half read (mistakes #275): both QA-window
+    flushes also sit under the sibling's reconcile, which until 2026-12-04 the
+    reader could not see -- it matched `hyxlab-` alone and the row called the
+    pair's cost QA's. A flush under the reconcile ALONE is placed, not left
+    to chase; a run shorter than the hold is no address, ours or not."""
+    runs = health.parse_batch_run_windows([*_RUNS, *_OTHER_RUNS])
+    assert [r.unit for r in runs if not r.ours] == [
+        "hylshi-archive-reconcile.service",
+        "run-p1229460-i9571261.service",
+    ], "the 5-minute collector is a cadence in any project"
+    hold = _longs(
+        monkeypatch, ("09:58:00", 15.5), ("10:08:46", 22.6), ("10:10:45", 16.7), ("10:34:11", 16.0)
+    )
+    line = health.stream_hold_line(hold, runs=runs)
+    assert line.endswith(
+        "; 2 of them overlap a batch run of ours (hyxlab-qa.service 11-18 10:00Z-10:11Z x2: a"
+        " measured daily cost of that run, mistakes #270); 3 of them overlap a batch run that"
+        " is not a hyxlab unit (hylshi-archive-reconcile.service 11-18 09:53Z-10:15Z x3), 2 of"
+        " those under a run of ours as well -- there the cost is the pair's (mistakes #275);"
+        " 1 overlap(s) none -- chase those"
+    ), line
+    # The 10:34Z flush overlaps a 0.7 s transient unit and a 9 s unit of ours:
+    # both shorter than its 16.0 s hold, so it stays the one to chase.
+    just = health.parse_batch_run_windows([_consumed("10:34:12", "hyxlab-xvwatch.service", "16s")])
+    assert "1 of them overlap a batch run of ours (hyxlab-xvwatch.service" in (
+        health.stream_hold_line(_longs(monkeypatch, ("10:34:11", 16.0)), runs=just)
+    ), "a run exactly as long as the hold is an address"
+    # Only a run that is not ours: said without a clause about ours' cost.
+    only = health.stream_hold_line(_longs(monkeypatch, ("09:58:00", 15.5)), runs=runs)
+    assert only.endswith(
+        "; none of them overlaps a batch run of ours; 1 of them overlap a batch run that is"
+        " not a hyxlab unit (hylshi-archive-reconcile.service 11-18 09:53Z-10:15Z); none left"
+        " to chase"
+    ), only
+    # Two runs that are not ours contain the flush: the shorter is the address.
+    nested = health.parse_batch_run_windows(
+        [*_OTHER_RUNS, _consumed("10:30:00", "hylshi-lake.service", "50min")]
+    )
+    both = health.stream_hold_line(_longs(monkeypatch, ("10:08:46", 22.6)), runs=nested)
+    assert "hylshi-archive-reconcile.service" in both and "hylshi-lake.service" not in both
+
+
+def test_the_run_reader_asks_for_every_user_units_completed_runs(monkeypatch):
+    seen: list[list[str]] = []
+    monkeypatch.setattr(health, "_journal_hourly", lambda args, hours: seen.append(args) or "")
+    assert health.read_batch_run_windows() == []
+    (args,) = seen
+    assert "-u" not in args, "a unit match would bring back only ours"
+    (grep,) = [a for a in args if a.startswith("--grep=")]
+    assert "hyxlab" not in grep and "Consumed" in grep
+
+
 #: The sweeps' own lines, copied from the journal (12-03 10:09:02Z, 11-28
 #: 19:05:08Z) and re-dated onto the fixture day.
 _BURSTS = [
@@ -273,7 +349,7 @@ def test_long_flushes_are_also_placed_against_the_sweeps_write_bursts(monkeypatc
     line = health.stream_hold_line(hold, runs=runs, bursts=bursts)
     assert line.endswith(
         "; 2 of them overlap a batch run of ours (hyxlab-qa.service 11-18 10:00Z-10:11Z x2: a"
-        " measured daily cost of that run, no lever found, mistakes #270); 1 of them overlap a"
+        " measured daily cost of that run, mistakes #270); 1 of them overlap a"
         " sweep's long write burst on the same device ([poly] 94 s ending 11-18 10:09:02Z: not"
         " sufficient alone, #270); 1 overlap(s) none -- chase those"
     ), line
