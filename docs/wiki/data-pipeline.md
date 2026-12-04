@@ -173,7 +173,8 @@ runs LAST, is handed this run's own findings, and reports the two states
 nothing else in the project can see:
 
   * **the run did not HAPPEN** — the record is older than
-    `QA_RUN_GAP_BUDGET_H` = 36h. The timer is daily at 10:00Z with
+    `QA_RUN_GAP_BUDGET_H` = 36h. The timer is daily (17:10Z since
+    2026-12-04, 10:00Z before; mistakes #275) with
     `Persistent=true`, so consecutive records sit 24h apart and one
     missed slot is 48h; 36h is the midpoint, tripping on a single miss
     with 12h of slack for a late start or a boot catch-up.
@@ -2196,7 +2197,8 @@ the client's own (v2 pages past v1's server cap) and the page size stays
 overlap dedupes against the v1-keyed archive. The 11-03 run archived 0
 trades with `errors: 0` (mistakes #154); QA's `poly trade tail fresh
 (< 20h old)` now reads the tail's own endpoint (clean 1.5-6h at 10:00Z,
-one dead run ~25.5h; the first 36h budget passed the dead run). Contract:
+one dead run ~25.5h; the first 36h budget passed the dead run; at the
+17:10Z slot QA has run in since 2026-12-04, 8.7-13.2h and ~32.7h). Contract:
 `https://data-api.polymarket.com/v2/openapi.json`.
 Since 2026-11-04 QA also READS the stop ledger's `status` column
 (`qa_poly_tail_stop_classes`, "polymarket tail stops in the absorbed

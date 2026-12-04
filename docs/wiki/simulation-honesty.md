@@ -460,7 +460,8 @@ about the window either way, which is itself worth knowing).
     The closure is deliberately NOT narrowed to "files that could change
     the numbers" -- that judgment is the hand-bumped version constant
     #76 replaced; one honest re-derive per change is the price.
-  * `qa_divergence` (in the daily 10:00Z run, 8h40m after the timer)
+  * `qa_divergence` (in the daily QA run: 17:10Z since 2026-12-04, 15h50m
+    after the 01:20Z timer; 10:00Z and 8h40m before)
     asserts three things: the newest FINISHED run has been measured
     within `DIVERGENCE_GAP_BUDGET_H` = 36h of becoming measurable, the
     exact-tier match rate is ≥ 0.99 in both directions, and mean

@@ -1164,7 +1164,14 @@
   5-run read is in `docs/wiki/status.md` (12-04), read with
   `scripts/run_window_hold.py hyxlab-qa.service --since "<day> 00:00"`
   (worst flush and most held seconds under each run of a unit, against
-  the 30 min before it; journal only). Re-read every hour-anchored
+  the 30 min before it; journal only). Read over every daily unit on
+  2026-12-04 (11-22 on): of OUR batch units only QA moves the stream
+  (backup, divergence, atlas, signals, tradepass: median x0.99-x1.16, no
+  flush of 15 s); the sibling's `lake-nightly` (07:00Z, 1.8-3.5 h, off
+  under 60 GB free) is the other cost -- worst flush median 8.7 s, 30.2 s
+  alone on 11-27 08:55Z, most held x1.55-x3.58 -- and its
+  `combo-uniform-sample` (09:39Z, ~80-130 min) is a third tenant of
+  QA's old window. Re-read every hour-anchored
   budget in `collector.qa` (grep `10:00Z`, `17:10Z`) before moving QA
   again: `POLY_TRADE_TAIL_FRESH_H` breaks for a slot past ~00:00Z.
   Read the STREAMHOLD row's `N of them overlap a batch run of ours (...)`
