@@ -653,7 +653,12 @@
   `stream source:` line. A slot lacks rows that LANDED after it was
   taken, so it cannot serve a window still open; to read a RUNNING
   shadow run, point `--shadow-db/--stream-db/--archive-db` at the same
-  night's three slots and a scratch `--out`.
+  night's three slots and a scratch `--out`. The three slots are taken
+  minutes apart (12-04: stream 03:30:3xZ, shadow 03:36Z, after the 358 s
+  scan), so the shadow's fills in between have no stream rows behind them
+  and print as `unexplained` -- 3 of 12,262 that night, all 03:31-03:34Z;
+  check an unexplained fill's `ts` against the stream slot's `taken`
+  before chasing it.
 - A read-only SCAN of the stream archive costs anon RSS of `memory_limit`
   plus ~2 GB the limit does not count, whatever the query does after it:
   measured 2026-11-13 in a 4G transient unit, the econ bracket's hold
