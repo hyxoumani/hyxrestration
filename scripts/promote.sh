@@ -164,8 +164,18 @@ install_units() {
     # tradepass moved 06:35 -> 06:37Z after its 06:35Z run, stamp 06:35Z <
     # 06:37Z < now, one extra (empty, 0.6s) run. Harmless for an idempotent
     # retro-pass; for the 12h sweep or QA it would be a surprise run against
-    # the live archives. Move a Persistent timer's OnCalendar only to a time
-    # that has NOT yet passed today, or promote before the old time fires.
+    # the live archives. The test is the timer's LAST TRIGGER, not today:
+    # the reload fires whenever the new time's first occurrence after the
+    # last trigger is already past. Measured 2026-12-04 on a throwaway timer
+    # (mistakes #276): last trigger yesterday, new time LATER than the old
+    # one and still ahead today -> fired at reload (yesterday's new time was
+    # missed). So a move later in the day is safe only after today's old
+    # time has fired and before the new one; a move earlier, only before the
+    # new time on the day after the last trigger. With no safe window: stop
+    # the timer and `touch` its stamp
+    # (~/.local/share/systemd/timers/stamp-<unit>) BEFORE this script; the
+    # reload and the timers' enable below then start it from that stamp
+    # (measured: no fire; without the touch it fires).
     echo "== enable the repo's installable units (idempotent; a new one is inert until enabled) =="
     local timers=() svcs=()
     for f in "$DEV"/scripts/systemd/hyxlab-*; do

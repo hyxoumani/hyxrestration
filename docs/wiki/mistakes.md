@@ -5678,6 +5678,41 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+276. **2026-12-04 14:27Z -- the rule for moving a Persistent timer
+    carried a second half nobody had measured, and it is wrong** (class:
+    #126's own rule, half measured -- a clause added to a measured rule
+    inherits the measurement's authority and none of its evidence).
+    `ops.md` and `promote.sh` said: move a Persistent timer "only to a
+    time not yet passed today, or promote before the old time fires".
+    The first half was the 2026-10-17 tradepass firing read backwards;
+    the second was reasoning about "today". systemd has no today: at
+    reload it takes the next elapse of the NEW spec after the timer's
+    LAST TRIGGER, and fires if that is past. Found while planning
+    QA's move 10:00Z -> 17:10Z (#275's lever), where "promote before
+    the old time fires" was the plan for any run but this one. Measured
+    with a throwaway `Persistent=true` timer and `/usr/bin/true` in
+    `$XDG_RUNTIME_DIR/systemd/user`, the stamp file set by `touch -d`,
+    the service's starts read from the journal: (X) last trigger
+    yesterday at the old time, new time one hour LATER and still two
+    hours ahead today -- FIRED at `daemon-reload` (yesterday's new time
+    is after the last trigger and past); (Y) last trigger today, new
+    time ahead -- no fire; (W) new time 5 s past and after the last
+    trigger -- fired, the 10-17 case; (Z) the same move as W behind
+    `stop` timer, `touch` stamp, `daemon-reload`, `start` -- no fire;
+    (Z0) Z without the touch -- fired. So the old rule's second half
+    would have fired the 12 h Kalshi sweep or QA at promote on any
+    later move made "safely" before the day's run; X also shows the
+    first half is safe only once today's old time has fired. The
+    probe's own first reading of Z was wrong too: it compared the
+    service's `ExecMainStartTimestamp` before and after, and stopping
+    the timer let the manager drop the unit, so the field went EMPTY
+    and "changed" read as "fired" -- the journal's `Starting` lines are
+    the witness (four starts, none at Z). Today's promote is arm Y.
+    Rule (`ops.md`, rewritten): **a rule's clause is measured or it is
+    marked as reasoning; before moving a Persistent timer read its
+    `LastTriggerUSec` and compute the new spec's first elapse after
+    THAT, and when it is past, stop the timer and touch its stamp
+    first.**
 275. **2026-12-04 10:15Z -- #270 charged to our QA run a cost the
     sibling's daily reconcile shares, and starts** (class: #187 and
     #146 -- attribute after enumerating every tenant of the minutes,
@@ -5708,6 +5743,27 @@ Format: what happened → root cause → error type → prevention tier
     list every unit of every project whose start line falls within 15
     minutes of X's on the days sampled; a tenant that always
     accompanies X is not controlled for by any number of days.**
+    **Follow-up, 2026-12-04 14:15Z run -- both halves taken.** (1) The
+    reader itself was the blind spot: `_RUN_CONSUMED_RE` matched
+    `hyxlab-` unit names only, so no flush could ever be placed
+    against the reconcile. It now reads every user unit's completed
+    runs under the same two filters (an hour at most, six runs at
+    most) and prints a run that is not ours in its own clause, with
+    how many of those flushes a run of ours covers too; replayed over
+    80 h, all four long flushes (12-01 25.8 s; 12-03 22.6, 16.7 s
+    under QA, and 12-03 16.0 s at 10:34Z, which no batch run covers)
+    read as before and the three under QA are ALSO under the
+    reconcile. A run shorter than the hold is no address (the wider
+    read brings in 0.7 s transient units). (2) `hyxlab-qa.timer`
+    moved 10:00Z -> 17:10Z, the quietest daytime half-hours of the
+    stream's own hold (worst flush 3.4 / 4.4 s over eight clean days
+    against 25.8 s in the 10:00 half-hour), after every hour-anchored
+    budget in `collector.qa` was re-read at the new hour. The read is
+    pre-registered in status.md (12-04): baseline at 10:00Z over ten
+    days, worst flush inside QA's run median 12.9 s, 15 s or more on
+    3 of 10; KEEP at no day of 15 s and a median of 8 s or less over
+    the first five runs, NO GAIN at two days of 15 s or a median of
+    12.9 s or more.
 
 274. **2026-12-04 08:45Z -- the digest called every request on the
     sibling's governor `family-books` for 37 days, 14 hours of them

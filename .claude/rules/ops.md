@@ -569,13 +569,26 @@
   test_every_timer_pins_a_timezone`, no carve-outs); a whole hour missing
   from `--kalshi429-hourly` prints as `collect --` and is a finding, not a
   blank.
-- `daemon-reload` on a `Persistent=true` timer whose OnCalendar moved to a
-  time of day that is already past (but after its last trigger) FIRES the
-  service at reload -- systemd re-derives the schedule and counts the new
-  elapse as missed. Measured 2026-10-17 08:27:58Z at promote: one extra
-  tradepass run. Move such a timer only to a time not yet passed today,
-  or promote before the old time fires; for the 12h sweep or QA an extra
-  run is a surprise hold on the live archives (`scripts/promote.sh`).
+- `daemon-reload` on a `Persistent=true` timer whose OnCalendar moved
+  FIRES the service at reload whenever the new time's first occurrence
+  AFTER THE TIMER'S LAST TRIGGER is already past: systemd derives the next
+  elapse from the last trigger, never from now. Measured 2026-10-17
+  08:27:58Z at promote (one extra tradepass run) and on 2026-12-04 with a
+  throwaway timer in `$XDG_RUNTIME_DIR/systemd/user` (mistakes #276): last
+  trigger YESTERDAY, new time later than the old one and still ahead
+  today -- fired at reload, because yesterday's new time is after the last
+  trigger and past. So "promote before the old time fires", this rule's
+  advice until then, is wrong for a move LATER in the day; "a time not yet
+  passed today" is safe only once today's old time has fired (last trigger
+  today, new time ahead: no fire, measured). Read `systemctl --user show
+  X.timer -p LastTriggerUSec` and do the arithmetic before a promote that
+  moves one. When no safe window exists, defuse it: `systemctl --user stop
+  X.timer`, `touch ~/.local/share/systemd/timers/stamp-X.timer`, then the
+  promote (its reload and `enable --now`) -- measured no fire, and the same
+  sequence without the `touch` fires. The touch makes the timer's
+  `LastTriggerUSec` the touch time; the service's own timestamps are
+  untouched. For the 12h sweep or QA an extra run is a surprise hold on
+  the live archives (`scripts/promote.sh`).
   A NEW Persistent timer (no stamp file) does not fire at `enable --now`:
   measured 2026-10-17 14:30Z on `hyxlab-atlas.timer`, `LastTriggerUSec`
   empty, next elapse its first slot. The digest reads that as `FIRST-DUE`
@@ -1134,9 +1147,18 @@
   `hylshi-archive-reconcile.service` starts ~09:51Z daily and runs 13-22
   min, and the one period under it BEFORE QA starts already holds
   x1.13-2.00 the morning's baseline (9 days of 9; mistakes #275); flushes
-  of 14 s or more appear only where both run. STREAMHOLD's `a measured
-  daily cost of that run` is the pair's. Moving QA off the reconcile is
-  the untaken lever.
+  of 14 s or more appear only where both run. Since 2026-12-04 the row
+  names the other run itself (`J of them overlap a batch run that is not
+  a hyxlab unit (hylshi-archive-reconcile.service ...), P of those under
+  a run of ours as well -- there the cost is the pair's`; every user
+  unit's completed runs are read, a run shorter than the hold is no
+  address) and QA runs at 17:10Z, off the reconcile: the registered
+  5-run read is in `docs/wiki/status.md` (12-04), read with
+  `scripts/run_window_hold.py hyxlab-qa.service --since "<day> 00:00"`
+  (worst flush and most held seconds under each run of a unit, against
+  the 30 min before it; journal only). Re-read every hour-anchored
+  budget in `collector.qa` (grep `10:00Z`, `17:10Z`) before moving QA
+  again: `POLY_TRADE_TAIL_FRESH_H` breaks for a slot past ~00:00Z.
   Read the STREAMHOLD row's `N of them overlap a batch run of ours (...)`
   and `K of them overlap a sweep's long write burst on the same device`
   (the two longest QA-window flushes also sat under 94-142 s poly bursts;
