@@ -5678,6 +5678,45 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+272. **2026-12-04 02:39Z -- the unfiltered maker bracket had been
+    unrunnable for an unknown number of days, and the first reading of a
+    new population was filed under another one's name** (class: #124 and
+    #110, each one population further on -- a query and a classifier both
+    written against "every population seen so far"). The standing
+    width-24 bracket, re-run on the 12-03 slot as a ladder-(1) drift
+    check, died in 20 s: `OutOfMemoryException: failed to pin block`
+    at the 1 GiB archive pool, inside `queuescore.select_markets`. Its
+    one statement joined the tape to the book (`stream_trades ... WHERE
+    EXISTS (SELECT 1 FROM book_events ...)`), and the 336 h window now
+    holds 222.6M Kalshi prints over **19,614,985 distinct markets** --
+    the parlay tickers, each a market of its own -- which a semi-join
+    has to hold one side of. #124 had bounded that EXISTS in TIME; the
+    side that grew was the number of KEYS. The `--series` form filters
+    the tape first and never noticed, which is why the 11-25 pair ran.
+    Fix: rank the tape (`GROUP BY ... LIMIT`, 11.8 s), then probe the
+    book for the ranked candidates only (`market_id IN (...)`, 33.6 s
+    for 200), doubling the page while it comes back short; never a join.
+    Same selected set, ties now broken on the id. Then the run worked
+    and exposed the second half: the default top-24 is game markets now,
+    and `series_family` -- #110's fix -- answered `weather` or else
+    `econ`. The sports reading took thirteen econ brackets as its
+    trajectory and the econ run that followed printed `significant -4,
+    underlyings -10` against it: movement manufactured out of a missing
+    flag, #110's sentence exactly. Fix: `econ` and `sports` are named by
+    their own series, the remainder is `other`, the weather majority
+    test is untouched and every archived report keeps its family (30
+    weather, 22 econ); the two spliced reports were set aside and re-run
+    (`20261204T025902.json`, `20261204T030109.json`). 3 tests; 8 of 8
+    and 9 of 9 mutants killed -- the second set only after its first run
+    was thrown away: the new test was itself red on a wrong field name,
+    so `-x` "killed" all seven on a baseline that never passed. Assert
+    the baseline green inside the mutant loop. Rule (`reports.md`): **a
+    classifier whose last branch is `else` has a population it has not
+    met; name every family by what it IS, give the remainder its own
+    name, and when a standing report's subject is "the top N by X",
+    re-read WHO is in the top N before reading what the report says
+    about them.**
+
 271. **2026-12-03 20:35Z -- QA was one morning from filing a two-day
     outage's second day as a budget gone stale, and the test file that
     guards that check had judged the Kalshi sweep against the wrong budget

@@ -518,6 +518,62 @@ structure — see [venues](venues.md)).
    (daily events) any time after 12-09. Same receive-lag caveat as the
    econ read. Cost: held the slot 148.4 s, anon peak 3,839 MB, replay
    14.4 s over 7.65M book rows.
+   **2026-12-04 trio on the 12-03 slot (336 h to 12-03 03:30Z; three
+   6G transient units, stable venv, no live hold): two partial re-reads
+   that stay null, and reading ONE of a third population that does
+   not.** Run ahead of both "next read" dates above, so the econ and
+   weather readings are mostly the 11-25 ones re-measured and add half
+   a reading each; the receive-lag caveat is the same and larger (244 of
+   337 trade hours measured -- the 11-30/12-01 disk outage -- 12 late, 56
+   with a stalled tail). **Econ** (`20261204T030109.json`, eighth
+   reading): 4,455 orders / 24 markets / 8 underlyings, 4 of 8 new
+   (orders 65% new), 3 of the 4 repeated kept their sign. Crossing 149
+   vs queue-pess 146 / opt 174; `crossing_but_not_pess` 80 vs
+   `pess_but_not_crossing` 77. Floor: markets 13 over / 8 under / 3 tied
+   (p 0.19), underlyings 4 / 3 / 1 (p 0.50, `min` 0.0078); ceiling 13 /
+   9 / 2 and 4 / 3 / 1. 4 of 4 powered, 0 significant. **Weather**
+   (`20261204T024957.json`, explicit-series reading two, the same 24
+   `KXHIGH*` series): 1,135 orders / 24 markets / 14 underlyings, 6 of 14
+   new (orders 47% new), all 7 repeated leaning underlyings kept their
+   sign. Crossing 480 vs queue-pess 481 / opt 559; 115 vs 116,
+   `inside_bracket` 23. Floor: markets 13 / 10 / 1 (p 0.80), underlyings
+   9 / 4 / 1 (p 0.95, `min` 0.00012); ceiling: markets 10 / 12 / 2
+   (p 0.42), underlyings 7 / 6 / 1 (p 0.71) -- the under lean of 10-15
+   and 11-25 on the ceiling is not there on this sample. 4 of 4 powered,
+   0 significant. Neither is an independent reading; the independent
+   ones are still after ~12-09 (weather) and ~12-20 (econ).
+   **Default selection = SPORTS, reading ONE of a new family
+   (`20261204T025902.json`): the crossing rule over-awards, on all four
+   readings.** The unfiltered top-24 by prints is now game markets --
+   `KXNFLGAME` 3,380 orders, `KXNCAAFGAME` 189, `KXNBAGAME` 169,
+   `KXBTC15M` 9 (seven 15-minute markets that took nine orders between
+   them and tie) -- 3,747 orders / 24 markets / 18 underlyings, no
+   comparable prior. Crossing 425 vs queue-pess 319 / opt 457;
+   `crossing_but_not_opt` 142 (fills NO queue model supports: 33% of what
+   the crossing rule awards, 128 of them on NFL games),
+   `crossing_but_not_pess` 159 (37%, the upper bound), `inside_bracket`
+   17, `pess_but_not_crossing` 53. Floor: markets 13 over / 2 under / 9
+   tied (p 0.0037), underlyings 10 / 1 / 7 (p 0.0059, `min` 0.00049);
+   ceiling: markets 13 / 3 / 8 (p 0.011), underlyings 10 / 1 / 7
+   (p 0.0059). `significant_over` on market and underlying tiers at BOTH
+   ends of the bracket -- the first reading in this archive that is
+   significant against the ceiling in the over direction, i.e. not the
+   by-construction lean a floor-only test has. Ten of eleven games lean
+   over (DEN-PIT +25, KC-BUF +19, PHI-DAL +19, CHI-DET +16, GB-LAR +11;
+   SEA-SF -10). Read it as: on the most-printed markets Kalshi lists,
+   about a third of the maker fills a backtest would award today have no
+   support in the book-and-tape evidence, where on weather and econ the
+   two cancel. It is ONE reading on eleven games of one holiday week
+   (11-23..11-30), eleven independent units, with late hours inside the
+   window; it is NOT a direction verdict and no haircut is adopted from
+   it. The next unfiltered read on a slot after 12-08 shares no game
+   with this one and either repeats `significant_over` or does not.
+   Until then: a maker backtest on game markets is not quotable at the
+   crossing rule. Cost: held the slot 137.2 s, replay 71.5 s over 22.5M
+   book rows (3.55M prints), **anon peak 5,553 MB of the 6G unit** --
+   give the next one 8G. The run needed two repairs first (mistakes
+   #272): the selection join died at the archive pool, and the report's
+   family rule filed this reading as econ.
 2. **Econ prints vs ALFRED vintages** — weekly claims cadence
    accumulates sample fast. Gated on: B4 signal layer (SHIPPED 07-11; gate open).
    **Coverage probe (2026-10-14, read on the 10-13 backup; no edge was

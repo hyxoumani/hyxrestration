@@ -42,3 +42,10 @@ failed the same way in two passes (mistakes #24, #28, #31, #32, #33).
   swept against every comparable field before the pass ends. #32 was
   fixed as an instance; the identical defect sat in two other fields
   and surfaced only by accident, one pass later.
+- **`else` is not a family.** A classifier that sorts reports into
+  comparable sequences names each family by what it IS and gives the
+  remainder its own name. `queuescore.series_family` answered `weather`
+  or else `econ`; the first sports bracket was filed as econ and the next
+  econ run printed `significant -4` against it (mistakes #110, #272).
+  When a report's subject is "the top N by X", read who is in the top N
+  first: the default bracket was weather, then crypto, then game markets.
