@@ -196,6 +196,9 @@ def test_the_progress_line_carries_the_weighted_eta_and_its_tag(monkeypatch, cap
         "[sweep] 2/7 series | 2 markets, 0 candles, 0 errors, 0 truncated"
         " | ~12 min left (prior-run weighted x0.50, 0 unpriced)"
         " | done: ladders 0/0 mkts 0.000 s/mkt, small 0 min, dense 0 min"
+        # the venue's bucket since the last line (2026-12-04): the fake series
+        # made no request, and "unread" is not a reading of zero
+        " | bucket unread (0 refused)"
     )
 
 
