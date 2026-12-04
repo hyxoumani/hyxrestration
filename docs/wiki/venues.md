@@ -29,6 +29,30 @@ markets/candles are unrecoverable. Streams are unrecoverable everywhere.
   auth. `/series` returns all ~11,170 series in ONE response (category,
   fee_type, fee_multiplier). Candlesticks endpoint 429s hard: ~2 rps safe
   with Retry-After backoff (documented 30 rps does not hold).
+- **Kalshi has a BATCH candlesticks endpoint, and it is charged per
+  request, not per market (measured 2026-12-04, mistakes #277).**
+  `GET /markets/candlesticks?market_tickers=A,B,...&start_ts=&end_ts=&period_interval=`
+  answers `{"markets": [{"market_ticker", "candlesticks": [...]}]}` with the
+  same candle objects as `/series/{s}/markets/{t}/candlesticks`. Caps, from
+  the venue's own 400s: `requested 101 markets, max markets: 100`, and
+  `requested candlesticks across all markets: 15000, max candlesticks:
+  10000` -- tickers x periods of the REQUESTED window (100 x 150 h refused,
+  100 x 99 h answered), whatever the markets hold. `collector/venues/
+  kalshi_batch.py` is the client; the daily sweep uses it for markets that
+  share one open and one close (data-pipeline.md).
+- **Successful responses now carry the rate-limit bucket (same day):**
+  `x-ratelimit-limit: 600`, `x-ratelimit-cost: 50`, `x-ratelimit-remaining`,
+  `x-ratelimit-reset: 0.25` on the per-market candlesticks request, on
+  `/markets/trades` (`limit=1` and `limit=1000` alike) and on the batch
+  request for 1, 10 and 100 tickers alike; `/markets` carries none of them.
+  Read off one probe of ~20 requests: a bucket of 12 such requests, `reset`
+  the seconds until the request's own 50 are back (0.25 s for 50, 0.3 s
+  where `remaining` read 540 -- about 200 a second, an inference from two
+  values, not a measured refill). The requests are unauthenticated, so the
+  bucket is presumably this box's ADDRESS and every tenant on it draws on
+  the one bucket -- consistent with two tenants refused in the same second
+  (ops.md), not separately tested. The 429s themselves still carry no
+  header (`data/rate_limit_headers.jsonl` rule unchanged).
 - **Two retry budgets, and they are not the same failure.** A 429 is a
   RESPONSE (`kalshi._get_with_429_retry`, status-code branch, Retry-After
   honoured, 4 tries). A `ReadTimeout`/`ConnectionError` raises before any

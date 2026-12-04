@@ -5678,6 +5678,55 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+277. **2026-12-04 20:20Z -- the sweep's `0.50 s per market` was a fact
+    about OUR request shape, and five months of budgets treated it as a
+    fact about the venue** (class: #90's unmeasured cause, on a cost --
+    a rate fitted at r 0.89-0.99 stops being questioned exactly because
+    it fits). `sweep_series` made one candlesticks request per settled
+    market from its first version (2026-07). The 10-15 wall model
+    (`97 + 8.4 min per 1k markets`), the 12.5 h run budget, the six
+    ladders' 8,000-market raises (EXP-1275), KXMVE's exclusion, the
+    KXHYPE/KXHYPED untraded skip that gives up quote-only candles
+    (#179: "+65 min/day" to keep them) and every post-outage catch-up
+    estimate were all priced in that unit, and data-pipeline.md
+    said in so many words that the response to a breach "is a per-market
+    cost or a category decision, never a budget bump" -- then nobody
+    looked for the per-market cost. Kalshi serves
+    `GET /markets/candlesticks`: up to 100 markets and 10,000 candles a
+    request, the same candle objects, at the rate-limit charge of ONE
+    request (`x-ratelimit-cost: 50` of 600 for 1, 10 and 100 tickers
+    alike; the per-market request costs the same 50). The repo has no
+    record of when the endpoint appeared -- venues.md's API section is
+    headed "verified 2026-07-06/07" and was never re-verified -- so how
+    long this was available is unknown. On 12-04 the sweep spent 77,559
+    of 83,385 candle requests, 576 of 783 min, on 35 ladder series whose
+    hourly events list 100-300 strikes with one open and one close: 3
+    requests each instead of 300. Found on a day the run was 13.06 h
+    against 12.5 for the third day running, by asking what the unit of
+    the cost was instead of how many units the catch-up had left.
+    Fix: `collector/venues/kalshi_batch.py` (a new module, so the
+    stream daemon's import closure is untouched) and
+    `sweep.BATCH_CANDLES`: markets with IDENTICAL `(open_ts, close_ts)`
+    share a request, so each batch sends exactly the parameters the
+    per-market request would have; a lone market, a window too long to
+    share, a refused batch and any market a batch did not answer for go
+    through the old request, and the done line's `candle_batches`
+    counts all three. Proved by a two-arm live rehearsal into scratch
+    archives -- six series, 3,941 markets: `candles` 108,224 rows,
+    `trades` 77,492, `markets` and `trades_swept` 3,941 each, zero rows
+    in either arm alone; 1,718 s of wall per-market against 202 s
+    batched, 46 batch requests serving 3,930 markets with 0 sent back,
+    and all 13 of the rehearsal's 429 retries in the per-market arm --
+    26 tests and 25 of 25 diffed mutants. Rule: **a per-unit cost that is the product of our
+    own request shape is a lever, not a law. Before a measured rate
+    becomes a budget -- and before giving up data to it -- name the
+    UNIT the venue charges in and re-read the venue's endpoint list for
+    a call that changes it; a "verified <date>" heading on an API
+    section is the date its absences stopped being true.** The same
+    probe found the bucket itself on every successful response
+    (`x-ratelimit-limit/-cost/-remaining/-reset`), which the 429-header
+    ledger (#146 era: "not one carried a limit header") was never going
+    to see because it logs refusals only.
 276. **2026-12-04 14:27Z -- the rule for moving a Persistent timer
     carried a second half nobody had measured, and it is wrong** (class:
     #126's own rule, half measured -- a clause added to a measured rule

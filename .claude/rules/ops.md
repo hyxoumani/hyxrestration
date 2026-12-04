@@ -1105,6 +1105,15 @@
   or the host. It overlaps the poly sweep 06:10Z -> ~10:45Z, so the poly
   sweep's `held ... in total` is this sweep's queue (mistakes #208:
   poly holds 3,487 -> 5,647 s, small class +2,700 s, wall 12.46 h of 12.5).
+- The Kalshi sweep asks for candles of same-window markets 100 to a request
+  since 2026-12-04 (`sweep.BATCH_CANDLES`, mistakes #277; the venue charges
+  the bucket per REQUEST, 50 of 600, whatever the ticker count). Its done
+  line carries `candle_batches` (`requests`, `markets`, `fallback_markets`):
+  a fallback count that is not ~0, or `candle batch of N refused` lines, is
+  the batch endpoint changing -- the sweep then runs at the old 0.45 s a
+  market and loses nothing. Every wall figure in the wiki dated before
+  12-05 is in the old unit; before budgeting around a measured rate, name
+  the unit the venue charges in.
 - A full disk does not ride the Kalshi sweep's lock fuse (mistakes #223):
   `[sweep] ... SKIPPED: archive disk FULL` waits up to 25 min for 2 GB
   (`disk_full_skips`/`disk_full_wait_s` on the done line) and only then

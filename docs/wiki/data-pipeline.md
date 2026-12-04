@@ -1430,6 +1430,56 @@ as unreadable; neither is a zero. First live read 2026-10-28 08:50Z:
   after. A run whose hours owed do not fall gets no clause: that is a
   stale budget, repaired at `sweep.SERIES_MAX_MARKETS` or the constant
   (mistakes #271).
+- **2026-12-04: the sweep's unit of cost is no longer the market
+  (mistakes #277). Read this before the model in the next bullet, which
+  describes every run through 12-04 and none after.** Until then
+  `sweep_series` made one candlesticks request per settled market, and
+  the wall was `~0.45 s x markets`: on 12-04, 77,559 of 83,385 requests
+  and 576 of 783 min went to 35 ladder series. Kalshi's batch endpoint
+  (`GET /markets/candlesticks`, venues.md) answers up to 100 markets
+  and 10,000 candles a request at the rate-limit charge of one, so
+  markets with IDENTICAL `(open_ts, close_ts)` -- a ladder event's
+  100-300 strikes -- now share a request (`sweep.BATCH_CANDLES`,
+  `sweep.batch_ahead`, `collector/venues/kalshi_batch.py`). A lone
+  market, a window too long to share (past ~5,000 hourly periods), a
+  refused batch and any market a batch did not answer for still go
+  through the per-market request; the tape rule is unchanged (a tape is
+  fetched unless the candles prove it empty), and the pause now follows
+  each REQUEST rather than each market, so the request rate is never
+  above what it was.
+  **Rehearsed live, both arms into scratch archives, 20:22-20:54Z**
+  (`--refetch-from/--refetch-to` windows on KXETHD 2 h, KXHIGHNY 6 d,
+  KXBTCD 1 h, KXFED 90 d, KXNASDAQ100U 1 d, KXSOLE 1 h; 3,941 markets):
+  `candles` 108,224 rows, `trades` 77,492, `markets` 3,941,
+  `trades_swept` 3,941 -- zero rows in either arm alone on every data
+  column (`sweep_log` differs in KXFED's purge-horizon floor, which is
+  the clock). Wall 1,718 s per-market against 202 s batched; by series
+  0.402 -> 0.030 s/mkt (KXETHD), 0.429 -> 0.038 (KXNASDAQ100U, 2,800
+  markets in 28 requests), 0.436 -> 0.021 (KXSOLE), 0.459 -> 0.096
+  (KXBTCD), and unchanged where the tape is the cost (KXHIGHNY 0.93 ->
+  0.79, every market traded; KXFED 1.79 -> 1.79, 11 markets each past
+  5,000 periods, none batched). 46 batch requests served 3,930 markets,
+  0 sent back; all 13 of the rehearsal's 429 retries were in the
+  per-market arm.
+  **What the first production run should read (06:10Z 12-05), with the
+  arithmetic:** the ladder class is batches plus tapes -- ~780 batch
+  requests (~7 min) and the ladder's share of the ~16,500 tapes the
+  candles do not prove empty (12-04: 83,385 fetched - 66,917 skipped) at
+  ~0.45 s each, ~60-120 min -- against 576; `small` (~164 min, a listing
+  request per series) and `dense` (~43 min, KXBTC15M's tape pages) do
+  not move. So `elapsed_min` ~270-330 where 12-04 read 783, a done line
+  near 10:40-11:40Z, the ladder class at 0.04-0.10 s/mkt, and
+  `candle_batches` on the done line with `fallback_markets` at or near 0
+  (anything else is the venue changing under us: read the `candle batch
+  of N refused` lines). The progress line's ETA is weighted by the
+  PRIOR run's per-series walls and will over-read by hours on that first
+  run. Not changed, on purpose, until three such runs are read: the
+  12.5 h budget (`qa.BATCH_RUN_BUDGET_H`), the 2,000 / 8,000 per-series
+  market budgets (they bound TIME at the old rate -- a truncated series
+  could now take its whole backlog in one run), and the KXHYPE/KXHYPED
+  untraded skip (#179 gave up quote-only candles to save 65 min a day
+  that is now under a minute). `sweep.BATCH_CANDLES = False` is the way
+  back.
 - **A healthy sweep's wall is the venue's OPEN-MARKET COUNT, not drift
   (measured 2026-10-15 over 14 healthy runs 09-27..10-14):**
   `wall_min = 97 + 8.4 x (markets / 1000)`, r = 0.89, residual sd 23

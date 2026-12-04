@@ -36,7 +36,7 @@ import requests
 
 from collector.netwait import OutagePause
 from collector.stmtcost import StatementCost
-from collector.venues import kalshi
+from collector.venues import kalshi, kalshi_batch
 from hyxlab.diskfloor import DiskFloorRefused, refuse_below_floor
 from hyxlab.lockid import describe_holder, instance_lock_or_reason, note_holder
 from hyxlab.store import (
@@ -527,6 +527,139 @@ _TAPES_SKIPPED = 0
 # never traded (SKIP_UNTRADED_SERIES). On the done line as `untraded_skipped`.
 _UNTRADED_SKIPPED = 0
 
+# Candles for markets that share ONE open and ONE close are asked for in one
+# request (`kalshi_batch`, mistakes #277). Until 2026-12-04 the sweep made one
+# candlesticks request per market: 83,385 that day, 77,559 of them on 35 crypto
+# ladders whose events list 100-300 strikes with identical times -- 576 of the
+# run's 783 min at 0.446 s/mkt, the `0.50 s/market` every budget and backlog
+# estimate in this file was built on. The venue's batch endpoint answers 100
+# such markets for the rate-limit charge of one (50 of a 600 bucket, measured),
+# with the same candle objects (12 of 12 equal on a live event before this
+# shipped; the rehearsal and its counts are in data-pipeline.md).
+#
+# Only markets with IDENTICAL (open_ts, close_ts) share a request, so each
+# batch sends exactly the three parameters the per-market request would have
+# sent for every market in it -- no claim is made about what the venue returns
+# for a window wider than a market's life. A lone market, a window too long to
+# share (`batch_capacity` < 2) and anything the batch did not answer for go
+# through `kalshi.get_candlesticks` as before: the old path is the fallback,
+# not dead code. False turns the whole thing off (the rehearsal's other arm).
+BATCH_CANDLES = True
+
+# How far past a market the planner looks for others with its times. The
+# listing is ascending by close WINDOW, not by close: inside a window the
+# venue's page order is its own, and a series with two concurrent events may
+# interleave them. Looking ahead (and skipping different-time markets) keeps
+# the batches full either way; the bound caps what is held fetched-ahead.
+BATCH_LOOKAHEAD = 2000
+
+# Published on the done line as `candle_batches`: batch requests answered,
+# the markets they served, and the markets a batch was asked for and did not
+# serve (venue error or absent from the answer), which were then fetched
+# singly. A fallback count that is not ~0 is the venue changing under us.
+_CANDLE_BATCH = {"requests": 0, "markets": 0, "fallback_markets": 0}
+
+
+def reset_candle_batch() -> None:
+    for k in _CANDLE_BATCH:
+        _CANDLE_BATCH[k] = 0
+
+
+def candle_batch_block() -> dict[str, int]:
+    return dict(_CANDLE_BATCH)
+
+
+def batch_ahead(
+    markets: list[dict],
+    keys: list[tuple[int, int] | None],
+    i: int,
+    skip: set[str],
+    have: dict | None = None,
+    max_chars: int = kalshi.TICKERS_URL_CHARS,
+    lookahead: int | None = None,
+) -> list[str]:
+    """Tickers ONE batch request opened at `markets[i]` carries, in listing order.
+
+    `markets[i]` itself, then every later market inside the lookahead with the
+    same `(open_ts, close_ts)` that is not in `skip` (listing-untraded, or
+    already sent back to the single path) and not already fetched (`have`),
+    until the venue's capacity for that window or the URL bound is reached.
+    A result of one ticker means "nothing to share a request with".
+    """
+    key = keys[i]
+    if key is None:
+        return [markets[i]["ticker"]]
+    cap = kalshi_batch.batch_capacity(key[0], key[1])
+    out = [markets[i]["ticker"]]
+    chars = len(out[0])
+    end = min(len(markets), i + 1 + (BATCH_LOOKAHEAD if lookahead is None else lookahead))
+    for j in range(i + 1, end):
+        if len(out) >= cap:
+            break
+        if keys[j] != key:
+            continue
+        t = markets[j]["ticker"]
+        if t in skip or (have is not None and t in have):
+            continue
+        if chars + 1 + len(t) > max_chars:
+            break
+        out.append(t)
+        chars += 1 + len(t)
+    return out
+
+
+def fetch_candle_batch(
+    series_ticker: str,
+    tickers: list[str],
+    start_ts: int,
+    end_ts: int,
+    session: requests.Session,
+) -> dict[str, list[dict]]:
+    """One batch request, by ticker; `{}` when the venue refused it.
+
+    A 429 that outlives the client's own ladder gets the same single extra
+    try the per-market request has in `sweep_series`, and raises past it (the
+    series errors and resumes from its watermark, as before). Any OTHER HTTP
+    error is the batch endpoint itself misbehaving: say so once and return
+    nothing, so every market asked for is fetched singly -- the sweep must
+    never be worse off for having tried the batch.
+    """
+
+    def ask() -> dict[str, list[dict]]:
+        return kalshi_batch.get_candlesticks_batch(tickers, start_ts, end_ts, 60, session=session)
+
+    try:
+        try:
+            got = ask()
+        except requests.HTTPError as e:
+            if e.response is None or e.response.status_code != 429:
+                raise
+            retry_after = e.response.headers.get("Retry-After")
+            time.sleep(float(retry_after) if retry_after else 5.0)
+            got = ask()
+    except requests.HTTPError as e:
+        code = e.response.status_code if e.response is not None else "?"
+        if code == 429:
+            raise
+        print(
+            f"[sweep] {series_ticker} candle batch of {len(tickers)} refused: HTTP {code};"
+            " fetching those markets singly",
+            flush=True,
+        )
+        got = {}
+    except ValueError as e:
+        print(
+            f"[sweep] {series_ticker} candle batch of {len(tickers)} not sent: {e};"
+            " fetching those markets singly",
+            flush=True,
+        )
+        got = {}
+    else:
+        _CANDLE_BATCH["requests"] += 1
+    _CANDLE_BATCH["markets"] += len(got)
+    _CANDLE_BATCH["fallback_markets"] += len(tickers) - len(got)
+    return got
+
 
 def listing_untraded(m: dict) -> bool:
     """True only for an EXPLICIT zero `volume_fp` on a listed market. A
@@ -835,7 +968,16 @@ def sweep_series(
         trade_rows.clear()
         swept.clear()
 
+    keys: list[tuple[int, int] | None] = []
     for m in markets:
+        o, c = _ts(m.get("open_time")), _ts(m.get("close_time"))
+        keys.append(None if o is None or c is None else (o, c))
+    # Candles fetched ahead by a batch, popped as their market is reached, and
+    # the markets a batch was asked for and did not answer for.
+    batched: dict[str, list[dict]] = {}
+    single_only: set[str] = set(untraded)
+
+    for i, m in enumerate(markets):
         open_ts = _ts(m.get("open_time"))
         close_ts = _ts(m.get("close_time"))
         if open_ts is None or close_ts is None:
@@ -852,20 +994,21 @@ def sweep_series(
             swept.append((m["ticker"], 0, "listing_untraded"))
             max_close = max(max_close, datetime.fromtimestamp(close_ts, tz=UTC))
             continue
-        try:
-            candles = kalshi.get_candlesticks(
-                series_ticker,
-                m["ticker"],
-                open_ts,
-                close_ts,
-                60,
-                session=session,
-                pause_s=CANDLES_PAUSE_S,
-            )
-        except requests.HTTPError as e:
-            if e.response is not None and e.response.status_code == 429:
-                retry_after = e.response.headers.get("Retry-After")
-                time.sleep(float(retry_after) if retry_after else 5.0)
+        # The pause below paces REQUESTS. A market served from a batch
+        # fetched earlier, whose candles also prove its tape empty, made none.
+        requested = False
+        if BATCH_CANDLES and m["ticker"] not in batched and m["ticker"] not in single_only:
+            ahead = batch_ahead(markets, keys, i, single_only, batched)
+            if len(ahead) >= 2:
+                got = fetch_candle_batch(series_ticker, ahead, open_ts, close_ts, session)
+                requested = True
+                batched.update(got)
+                single_only.update(t for t in ahead if t not in got)
+        if m["ticker"] in batched:
+            candles = batched.pop(m["ticker"])
+        else:
+            requested = True
+            try:
                 candles = kalshi.get_candlesticks(
                     series_ticker,
                     m["ticker"],
@@ -875,8 +1018,21 @@ def sweep_series(
                     session=session,
                     pause_s=CANDLES_PAUSE_S,
                 )
-            else:
-                raise
+            except requests.HTTPError as e:
+                if e.response is not None and e.response.status_code == 429:
+                    retry_after = e.response.headers.get("Retry-After")
+                    time.sleep(float(retry_after) if retry_after else 5.0)
+                    candles = kalshi.get_candlesticks(
+                        series_ticker,
+                        m["ticker"],
+                        open_ts,
+                        close_ts,
+                        60,
+                        session=session,
+                        pause_s=CANDLES_PAUSE_S,
+                    )
+                else:
+                    raise
         candle_rows.extend(kalshi.candle_row(series_ticker, m, c, 3600) for c in candles)
         if tape_provably_empty(candles, close_ts):
             # No request: the candles already prove the tape is empty.
@@ -886,6 +1042,7 @@ def sweep_series(
         else:
             # Trade tape rides along (B3.5): prints purge on the same
             # retention clock as candles, so capture them at first sight.
+            requested = True
             try:
                 raw, truncated = kalshi.get_trades(
                     m["ticker"], session=session, page_pause_s=CANDLES_PAUSE_S
@@ -910,7 +1067,8 @@ def sweep_series(
             )
             with writer_burst(db) as store:
                 flush_buffers(store)
-        time.sleep(CANDLES_PAUSE_S)
+        if requested:
+            time.sleep(CANDLES_PAUSE_S)
 
     with writer_burst(db) as store:
         store.upsert_markets(infos)
@@ -1028,6 +1186,7 @@ def run_sweep(
     global _TAPES_SKIPPED, _UNTRADED_SKIPPED
     _TAPES_SKIPPED = 0
     _UNTRADED_SKIPPED = 0
+    reset_candle_batch()
     reset_lock_wait()
     totals = {
         "series": len(targets),
@@ -1241,6 +1400,7 @@ def run_sweep(
     totals["net_pauses"] = pause.block()
     totals["tapes_skipped"] = _TAPES_SKIPPED
     totals["untraded_skipped"] = _UNTRADED_SKIPPED
+    totals["candle_batches"] = candle_batch_block()
     totals["lock_wait"] = lock_wait_block()
     totals["elapsed_min"] = round((time.monotonic() - t0) / 60, 1)
     totals["slowest"] = slowest_series(series_wall)

@@ -410,3 +410,22 @@ def _disk_floor_reads_a_roomy_disk():
         yield
     finally:
         diskfloor.fs_free_b = real
+
+
+@pytest.fixture(autouse=True)
+def _no_live_candle_batch(monkeypatch):
+    """`sweep_series` asks Kalshi's batch candlesticks endpoint for any two
+    markets that share an open and a close (mistakes #277). A sweep test that
+    fakes only the per-market request and lists two such markets would send
+    its fake tickers to the real venue, get a 400, fall back to the fake and
+    PASS -- slower, and on the venue's rate budget. Refuse instead: a test
+    that reaches the batch fakes it (`tests/test_sweep_candle_batch.py`) or
+    pins `sweep.BATCH_CANDLES` False to stay on the per-market path."""
+    from collector.venues import kalshi_batch
+
+    def refuse(tickers, *a, **k):
+        raise AssertionError(
+            f"a test reached the live batch candlesticks endpoint for {len(tickers)} market(s)"
+        )
+
+    monkeypatch.setattr(kalshi_batch, "get_candlesticks_batch", refuse)
