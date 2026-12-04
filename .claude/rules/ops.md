@@ -548,7 +548,11 @@
   The sibling's grants were a constant 2,179-2,211/h across every
   sweep-idle hour while the collector's clean rate swung 100% -> 67% and
   the sibling's own 429s rose with ours, so the pre-registered `*:3/5`
-  phase shift was closed untaken (mistakes #146). Bin both ledgers by the
+  phase shift was closed untaken (mistakes #146). The disk then ran
+  the intervention (12-02 18Z, 12-03 18:35Z: the sibling's collector off
+  under its 60 GB floor, grants 3,100 -> ~580/h -> none): our collector's
+  429s did not move -- 23-25 an hour before and 33-47 after in sweep hours,
+  1-5 an hour in idle hours with or without it. Bin both ledgers by the
   hour first: `python -m collector.health --kalshi429-hourly [HOURS]`, then
   by the second (`--kalshi429-pairs`): two tenants refused in the SAME
   second at flat own-load is one host bucket closing (20Z 10-28: 3 of 3
@@ -1064,7 +1068,12 @@
   60 GB free (`tools/free_space.FLOOR_GB`, exit 73) -- below it their
   spill dip is OFF and it returns the day free space passes 60 GB; its
   `loop-propose` (10:20Z) has no such floor and its start gate WAITS on
-  `hyxlab-autoloop.service`, so it starts when our run ends.
+  `hyxlab-autoloop.service`, so it starts when our run ends. Its 5-minute
+  `hylshi-family-books.service` refuses under the same 60 GB with exit 1
+  and no output (12-03 18:35Z, the first tick at 59.95 GB; 12-02 15-21Z
+  to the tick): a sibling `--` in `--kalshi429-hourly` with the disk
+  under 60 GB is that, not its trace rotating. The 10:25-10:40Z dip was
+  absent on both mornings read under 60 GB (11-29, 12-02).
 - The poly sweep's hold on `hyxlab.duckdb` is a SUM of statements: read
   the done line's `flush_steps_min` (`trades` = the dedup that decodes
   every poly `trade_id`, ~6-7 s a flush on a quiet slot; `close` = the
