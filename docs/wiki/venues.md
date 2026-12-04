@@ -45,14 +45,23 @@ markets/candles are unrecoverable. Streams are unrecoverable everywhere.
   `x-ratelimit-reset: 0.25` on the per-market candlesticks request, on
   `/markets/trades` (`limit=1` and `limit=1000` alike) and on the batch
   request for 1, 10 and 100 tickers alike; `/markets` carries none of them.
-  Read off one probe of ~20 requests: a bucket of 12 such requests, `reset`
-  the seconds until the request's own 50 are back (0.25 s for 50, 0.3 s
-  where `remaining` read 540 -- about 200 a second, an inference from two
-  values, not a measured refill). The requests are unauthenticated, so the
-  bucket is presumably this box's ADDRESS and every tenant on it draws on
-  the one bucket -- consistent with two tenants refused in the same second
-  (ops.md), not separately tested. The 429s themselves still carry no
-  header (`data/rate_limit_headers.jsonl` rule unchanged).
+  **The bucket, measured 20:56Z (six back-to-back requests 39 ms apart,
+  then idle reads):** `remaining` 550, 507, 465, 423, 380, 347 -- each
+  request takes 50 and ~7.5 come back per 39 ms -- then 356 after 0.25 s
+  idle, 423 after 0.5 s, 550 after 1 s; `reset` is `(600 - remaining) /
+  200` on every line. So: **600 deep, refilled at 200 a second = 4
+  candle/tape requests a second sustained, 12 in a burst.** The old
+  per-market sweep (~2.3 requests/s) was 58% of the refill by itself.
+  **And it is ONE bucket for every unauthenticated process on this box:**
+  a read every 2 s for 50 s from a fresh session saw `remaining` 550 on a
+  quiet second and 540, 545, 522, 483, 481 on others -- other processes'
+  draws, the three lowest at 20:56:57-20:57:03Z, the `*:2/5` breadth tick.
+  (540 is a 10-cost request by someone: which endpoint costs 10 was not
+  probed.) That is #146's "one host bucket closing" seen from the inside,
+  and it makes `x-ratelimit-remaining` on any costed response a reading
+  of the HOST's bucket, not of the caller's own use -- no collector
+  records it yet. The 429s themselves still carry no header
+  (`data/rate_limit_headers.jsonl` rule unchanged).
 - **Two retry budgets, and they are not the same failure.** A 429 is a
   RESPONSE (`kalshi._get_with_429_retry`, status-code branch, Retry-After
   honoured, 4 tries). A `ReadTimeout`/`ConnectionError` raises before any
