@@ -6807,9 +6807,12 @@ def parse_active_hours(stdout: str, units: tuple[str, ...] = SWEEP_UNITS) -> dic
     return out
 
 
-def parse_sibling_trace_hourly(lines, since_ts: float) -> dict[str, tuple[int, int]]:
-    """hour -> (429s, grants) from governor trace lines at or after `since_ts`."""
-    out: dict[str, list[int]] = {}
+def parse_sibling_callers_hourly(lines, since_ts: float) -> dict[str, dict[str, tuple[int, int]]]:
+    """hour -> caller -> (429s, grants) from governor trace lines at or after
+    `since_ts`. The trace is every sibling job that calls Kalshi (mistakes
+    #274): an hour's one number read `2,094 req` on 12-04 06Z with the
+    sibling's collector dead and a backfill making 1,400 of them."""
+    out: dict[str, dict[str, list[int]]] = {}
     for line in lines:
         try:
             rec = json.loads(line)
@@ -6821,9 +6824,23 @@ def parse_sibling_trace_hourly(lines, since_ts: float) -> dict[str, tuple[int, i
         kind = rec.get("kind")
         if kind not in ("429", "slot"):
             continue
-        row = out.setdefault(_hour_key(ts), [0, 0])
+        caller = rec.get("caller")
+        key = caller if isinstance(caller, str) and caller else SIBLING_UNNAMED
+        row = out.setdefault(_hour_key(ts), {}).setdefault(key, [0, 0])
         row[0 if kind == "429" else 1] += 1
-    return {h: (a, b) for h, (a, b) in out.items()}
+    return {h: {c: (a, b) for c, (a, b) in per.items()} for h, per in out.items()}
+
+
+def sibling_hour_totals(
+    by_hour: dict[str, dict[str, tuple[int, int]]],
+) -> dict[str, tuple[int, int]]:
+    """hour -> (429s, grants), every caller together."""
+    return {h: sibling_totals(per) for h, per in by_hour.items()}
+
+
+def parse_sibling_trace_hourly(lines, since_ts: float) -> dict[str, tuple[int, int]]:
+    """hour -> (429s, grants) from governor trace lines at or after `since_ts`."""
+    return sibling_hour_totals(parse_sibling_callers_hourly(lines, since_ts))
 
 
 def _journal_hourly(args: list[str], hours: int) -> str | None:
@@ -6877,27 +6894,60 @@ def read_kalshi_429_hourly(hours: int = KALSHI_429_HOURLY_H):
     )
 
 
+def read_sibling_callers_hourly(
+    since_ts: float, base: Path = SIBLING_TRACE
+) -> dict[str, dict[str, tuple[int, int]]] | None:
+    """The sibling's caller -> (429s, grants) by hour since `since_ts`; None
+    when no trace could be read (never an empty dict -- that would read as
+    idle)."""
+    paths = sibling_trace_paths(base)
+    if not paths:
+        return None
+    out: dict[str, dict[str, tuple[int, int]]] = {}
+    read_any = False
+    for path in paths:
+        try:
+            with path.open(errors="replace") as fh:
+                part = parse_sibling_callers_hourly(fh, since_ts)
+        except OSError:
+            continue
+        read_any = True
+        for h, per in part.items():
+            mine = out.setdefault(h, {})
+            for caller, (a, b) in per.items():
+                c, d = mine.get(caller, (0, 0))
+                mine[caller] = (c + a, d + b)
+    return out if read_any else None
+
+
 def read_sibling_429_hourly(
     since_ts: float, base: Path = SIBLING_TRACE
 ) -> dict[str, tuple[int, int]] | None:
     """The sibling's (429s, grants) by hour since `since_ts`; None when no
     trace could be read (never an empty dict -- that would read as idle)."""
-    paths = sibling_trace_paths(base)
-    if not paths:
-        return None
-    out: dict[str, tuple[int, int]] = {}
-    read_any = False
-    for path in paths:
-        try:
-            with path.open(errors="replace") as fh:
-                part = parse_sibling_trace_hourly(fh, since_ts)
-        except OSError:
-            continue
-        read_any = True
-        for h, (a, b) in part.items():
-            c, d = out.get(h, (0, 0))
-            out[h] = (c + a, d + b)
-    return out if read_any else None
+    by_hour = read_sibling_callers_hourly(since_ts, base)
+    return None if by_hour is None else sibling_hour_totals(by_hour)
+
+
+#: Callers named per hour on the hourly table; the rest are summed beside them.
+SIBLING_HOUR_TOP_CALLERS = 2
+
+
+def sibling_hour_callers_clause(
+    per: dict[str, tuple[int, int]] | None, top: int = SIBLING_HOUR_TOP_CALLERS
+) -> str:
+    """` (caller req/429s, ..., +N more req/429s)` for one hour: the `top`
+    callers by grants (then refusals, then name), the rest summed. Empty when
+    the hour has no per-caller reading."""
+    if not per:
+        return ""
+    ranked = sorted(per.items(), key=lambda kv: (-kv[1][1], -kv[1][0], kv[0]))
+    parts = [f"{name} {slots}/{n429}" for name, (n429, slots) in ranked[:top]]
+    rest = ranked[top:]
+    if rest:
+        r429, rslots = sibling_totals(dict(rest))
+        parts.append(f"+{len(rest)} more {rslots}/{r429}")
+    return " (" + ", ".join(parts) + ")"
 
 
 def kalshi_429_hourly_lines(
@@ -6907,8 +6957,10 @@ def kalshi_429_hourly_lines(
     sibling: dict[str, tuple[int, int]] | None,
     now: datetime,
     hours: int = KALSHI_429_HOURLY_H,
+    callers: dict[str, dict[str, tuple[int, int]]] | None = None,
 ) -> list[str]:
     """One line per clock hour, oldest first, both ledgers plus the sweeps.
+    `callers` splits each sibling hour by the job that made the requests.
 
     An hour with no collector cycle prints `collect --` (the journal has
     rotated past it, or the timer was down -- the digest cannot tell which,
@@ -6919,7 +6971,8 @@ def kalshi_429_hourly_lines(
     start = int(now.timestamp()) // 3600 * 3600 - (hours - 1) * 3600
     lines = [
         f"KALSHI429 by the hour, last {hours}h (collect cycles / failing / "
-        f"collector 429s | this repo's `[kalshi] HTTP 429` by unit | sibling grants / 429s | sweeps logging)"
+        f"collector 429s | this repo's `[kalshi] HTTP 429` by unit | sibling grants / 429s"
+        f"{' (its callers, req/429s)' if callers is not None else ''} | sweeps logging)"
     ]
     for k in range(hours):
         ts = start + k * 3600
@@ -6945,6 +6998,7 @@ def kalshi_429_hourly_lines(
         elif h in sibling:
             s429, slots = sibling[h]
             sib = f"sibling {slots:5d} req {s429:3d} x 429"
+            sib += sibling_hour_callers_clause((callers or {}).get(h))
         else:
             sib = "sibling --"
         if active is None:
@@ -6961,8 +7015,9 @@ def kalshi_429_hourly_lines(
 def kalshi_429_hourly_main(hours: int) -> int:
     now = datetime.now(UTC)
     cycles, ours, active = read_kalshi_429_hourly(hours)
-    sibling = read_sibling_429_hourly(now.timestamp() - hours * 3600)
-    for line in kalshi_429_hourly_lines(cycles, ours, active, sibling, now, hours):
+    callers = read_sibling_callers_hourly(now.timestamp() - hours * 3600)
+    sibling = None if callers is None else sibling_hour_totals(callers)
+    for line in kalshi_429_hourly_lines(cycles, ours, active, sibling, now, hours, callers):
         print(line, flush=True)
     return 0
 
@@ -7005,8 +7060,9 @@ def parse_kalshi_429_events(stdout: str) -> list[tuple[float, str]]:
     return sorted(out)
 
 
-def parse_sibling_429_events(lines, since_ts: float) -> list[float]:
-    """Epoch seconds of the sibling's `429` records at or after `since_ts`."""
+def parse_sibling_429_callers(lines, since_ts: float) -> list[tuple[float, str]]:
+    """(epoch seconds, caller) of the sibling's `429` records at or after
+    `since_ts`, oldest first."""
     out = []
     for line in lines:
         try:
@@ -7015,24 +7071,39 @@ def parse_sibling_429_events(lines, since_ts: float) -> list[float]:
             continue
         ts = rec.get("ts") if isinstance(rec, dict) else None
         if isinstance(ts, (int, float)) and ts >= since_ts and rec.get("kind") == "429":
-            out.append(float(ts))
+            caller = rec.get("caller")
+            out.append(
+                (float(ts), caller if isinstance(caller, str) and caller else SIBLING_UNNAMED)
+            )
     return sorted(out)
 
 
-def read_sibling_429_events(since_ts: float, base: Path = SIBLING_TRACE) -> list[float] | None:
+def parse_sibling_429_events(lines, since_ts: float) -> list[float]:
+    """Epoch seconds of the sibling's `429` records at or after `since_ts`."""
+    return [ts for ts, _ in parse_sibling_429_callers(lines, since_ts)]
+
+
+def read_sibling_429_callers(
+    since_ts: float, base: Path = SIBLING_TRACE
+) -> list[tuple[float, str]] | None:
     paths = sibling_trace_paths(base)
     if not paths:
         return None
-    out: list[float] = []
+    out: list[tuple[float, str]] = []
     read_any = False
     for path in paths:
         try:
             with path.open(errors="replace") as fh:
-                out.extend(parse_sibling_429_events(fh, since_ts))
+                out.extend(parse_sibling_429_callers(fh, since_ts))
         except OSError:
             continue
         read_any = True
     return sorted(out) if read_any else None
+
+
+def read_sibling_429_events(since_ts: float, base: Path = SIBLING_TRACE) -> list[float] | None:
+    events = read_sibling_429_callers(since_ts, base)
+    return None if events is None else [ts for ts, _ in events]
 
 
 def nearest_delta(ts: float, others: list[float]) -> float | None:
@@ -7050,10 +7121,16 @@ def kalshi_429_pair_lines(
     hours: int,
     window_s: float = PAIR_WINDOW_S,
     burst_s: float = PAIR_BURST_S,
+    callers: list[tuple[float, str]] | None = None,
 ) -> list[str]:
     """One line per hyxlab 429 with its nearest sibling 429, then the share
     inside `window_s` (the same second) and inside `burst_s` (the same
-    closure). Unreadable ledgers are named; an empty one is a fact."""
+    closure). Unreadable ledgers are named; an empty one is a fact.
+    `callers` (the same 429s with the sibling job that took each) names the
+    nearest one's job on every line and counts the window's by job."""
+    who: dict[float, list[str]] = {}
+    for at, name in callers or ():
+        who.setdefault(at, []).append(name)
     head = (
         f"KALSHI429 paired by the second, last {hours}h "
         f"(window +/-{window_s:g}s, burst +/-{burst_s:g}s)"
@@ -7074,8 +7151,11 @@ def kalshi_429_pair_lines(
         hit = abs(d) <= window_s
         inside += hit
         burst += abs(d) <= burst_s
+        names = who.get(ts + d) if callers is not None else None
+        by = f" ({'+'.join(sorted(set(names)))})" if names else ""
         lines.append(
-            f"{when}Z {short:<10} nearest sibling 429 {d:+7.1f}s{'  <- same event' if hit else ''}"
+            f"{when}Z {short:<10} nearest sibling 429 {d:+7.1f}s{by}"
+            f"{'  <- same event' if hit else ''}"
         )
     n = len(ours)
 
@@ -7084,9 +7164,20 @@ def kalshi_429_pair_lines(
 
     lines.append(
         f"paired inside {window_s:g}s: {share(inside)}; inside {burst_s:g}s: {share(burst)}; "
-        f"sibling 429s in window: {len(sibling)}"
+        f"sibling 429s in window: {len(sibling)}{_pair_callers_clause(callers)}"
     )
     return lines
+
+
+def _pair_callers_clause(callers: list[tuple[float, str]] | None) -> str:
+    """` (by caller: a 5, b 3)`, most refused first; empty without a reading."""
+    if not callers:
+        return ""
+    count: dict[str, int] = {}
+    for _, name in callers:
+        count[name] = count.get(name, 0) + 1
+    ranked = sorted(count.items(), key=lambda kv: (-kv[1], kv[0]))
+    return " (by caller: " + ", ".join(f"{name} {n}" for name, n in ranked) + ")"
 
 
 def kalshi_429_pairs_main(hours: int) -> int:
@@ -7101,8 +7192,9 @@ def kalshi_429_pairs_main(hours: int) -> int:
         hours,
     )
     events = parse_kalshi_429_events(ours) if ours is not None else None
-    sibling = read_sibling_429_events(now.timestamp() - hours * 3600)
-    for line in kalshi_429_pair_lines(events, sibling, hours):
+    callers = read_sibling_429_callers(now.timestamp() - hours * 3600)
+    sibling = None if callers is None else [ts for ts, _ in callers]
+    for line in kalshi_429_pair_lines(events, sibling, hours, callers=callers):
         print(line, flush=True)
     return 0
 

@@ -1115,7 +1115,9 @@
   (`coinrace_capture` + `lip_book_recorder`) or ~2,000 (a
   `trade_history_backfill` from 05:15Z), and `--` only when all are
   idle. Read the digest's `KALSHI429` `by caller:` clause before calling
-  the sibling's number its collector. The 10:25-10:40Z dip was
+  the sibling's number its collector; `--kalshi429-hourly` prints each
+  hour's top two callers as `name req/429s` and `--kalshi429-pairs` the
+  job behind the nearest sibling 429. The 10:25-10:40Z dip was
   absent on both mornings read under 60 GB (11-29, 12-02).
 - The poly sweep's hold on `hyxlab.duckdb` is a SUM of statements: read
   the done line's `flush_steps_min` (`trades` = the dedup that decodes

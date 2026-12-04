@@ -64,7 +64,8 @@ SYSTEMD_UNIT_PATH=$PWD/scripts/systemd:/etc/systemd/user:/usr/lib/systemd/user \
 # worktree keep separate records (tests/test_health_digest.py).
 .venv/bin/python -m collector.health
 # Both Kalshi 429 ledgers (this repo's journal by unit + the sibling governor's
-# trace) binned by the HOUR, with which sweeps were logging (mistakes #146).
+# trace, each hour split by the sibling job that asked) binned by the HOUR,
+# with which sweeps were logging (mistakes #146, #274).
 .venv/bin/python -m collector.health --kalshi429-hourly 30
 # Receive lag per connection (receive time minus the venue's sending_ts_ms) from
 # one raw-frame hour file; default the newest closed books hour (mistakes #231).

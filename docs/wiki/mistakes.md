@@ -5798,7 +5798,15 @@ Format: what happened → root cause → error type → prevention tier
     7,397 req / 1 x 429, coinrace_capture 5,002 req / 24 x 429, +9 more
     caller(s) 7,302 req / 21 x 429)`. 2 tests; 13 of 13 diffed mutants
     killed, baseline asserted green inside the loop. NOT done: the
-    hourly and pairs views still print the sibling as one number. Rule
+    hourly and pairs views still print the sibling as one number
+    (DONE 2026-12-04 15:05Z: `--kalshi429-hourly` prints each sibling
+    hour's top two callers as req/429s and sums the rest;
+    `--kalshi429-pairs` names the job behind the nearest sibling 429
+    and counts the window's by job. First live read: 12-04 06Z..14Z,
+    `trade_history_backfill` 1,246-1,549 of ~2,100 req an hour and
+    `coinrace_capture` ~355, the collector dead throughout, our own
+    collector at 17-40 x 429 an hour under both sweeps as on the days
+    it ran -- #146 again). Rule
     (`ops.md`): **a ledger written by a SHARED component is every
     client's, and the name of the client you met first is not its
     name. Before labelling a foreign log, list the distinct values of

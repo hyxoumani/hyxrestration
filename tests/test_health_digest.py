@@ -1449,6 +1449,185 @@ def test_hourly_lines_carry_every_term_and_name_each_absence() -> None:
         assert "sibling trace absent" in ln and ln.endswith("sweeps unknown")
 
 
+def test_the_hourly_table_splits_each_sibling_hour_by_caller(tmp_path: Path) -> None:
+    """#274's NOT-done: the 24h row names the sibling's callers and the hourly
+    table printed one number an hour, which on 12-04 06Z read `2094 req` with
+    the sibling's collector dead and a backfill making 1,410 of them."""
+
+    def rec(dt: float, kind: str, caller: str | None) -> str:
+        body = {"ts": _H + dt, "kind": kind}
+        if caller is not None:
+            body["caller"] = caller
+        return json.dumps(body)
+
+    lines = [
+        rec(-1, "slot", "backfill"),  # before the window
+        *[rec(10 + i, "slot", "backfill") for i in range(5)],
+        rec(20, "429", "backfill"),
+        *[rec(30 + i, "slot", "coinrace") for i in range(3)],
+        rec(40, "429", "coinrace"),
+        rec(41, "429", "coinrace"),
+        rec(50, "slot", "lip"),
+        rec(51, "slot", None),
+        rec(52, "slot", ""),
+        rec(53, "yield", "lip"),
+        rec(3601, "slot", "lip"),
+        "garbage",
+    ]
+    h0, h1 = health._hour_key(_H), health._hour_key(_H + 3600)
+    by_hour = health.parse_sibling_callers_hourly(lines, since_ts=_H)
+    assert by_hour == {
+        h0: {
+            "backfill": (1, 5),
+            "coinrace": (2, 3),
+            "lip": (0, 1),
+            health.SIBLING_UNNAMED: (0, 2),
+        },
+        h1: {"lip": (0, 1)},
+    }
+    # The totals are the sum over callers, and the one-number reader is that sum.
+    assert health.sibling_hour_totals(by_hour) == {h0: (3, 11), h1: (0, 1)}
+    assert health.parse_sibling_trace_hourly(lines, since_ts=_H) == {h0: (3, 11), h1: (0, 1)}
+    # Rotated files merge per caller; no trace at all is unknown, never idle.
+    base = tmp_path / "t.jsonl"
+    assert health.read_sibling_callers_hourly(0.0, base) is None
+    base.write_text("\n".join(lines[:8]) + "\n")
+    (tmp_path / "t.jsonl.1").write_text("\n".join(lines[8:]) + "\n")
+    assert health.read_sibling_callers_hourly(_H, base) == by_hour
+    assert health.read_sibling_429_hourly(_H, base) == {h0: (3, 11), h1: (0, 1)}
+
+    # The clause: top two by grants, the rest summed, as req/429s.
+    assert health.sibling_hour_callers_clause(by_hour[h0]) == (
+        " (backfill 5/1, coinrace 3/2, +2 more 3/0)"
+    )
+    assert health.sibling_hour_callers_clause(by_hour[h1]) == " (lip 1/0)"
+    assert health.sibling_hour_callers_clause(by_hour[h0], top=4).endswith(
+        "(no caller) 2/0, lip 1/0)"
+    ), "ties in grants break on refusals, then on the name"
+    assert health.sibling_hour_callers_clause(None) == ""
+    assert health.sibling_hour_callers_clause({}) == ""
+
+    now = datetime.fromtimestamp(_H + 2 * 3600 + 100, UTC)
+    totals = health.sibling_hour_totals(by_hour)
+    table = health.kalshi_429_hourly_lines({}, {}, {}, totals, now, hours=3, callers=by_hour)
+    assert "sibling grants / 429s (its callers, req/429s) | sweeps logging)" in table[0]
+    assert "| sibling    11 req   3 x 429 (backfill 5/1, coinrace 3/2, +2 more 3/0) |" in table[1]
+    assert "| sibling     1 req   0 x 429 (lip 1/0) |" in table[2]
+    assert "| sibling -- |" in table[3], "an hour with no trace row is still an absence"
+    # Without the split the table is what it was, header included.
+    plain = health.kalshi_429_hourly_lines({}, {}, {}, totals, now, hours=3)
+    assert "callers" not in plain[0] and "| sibling    11 req   3 x 429 |" in plain[1]
+    # An hour the split does not cover prints its total bare, not a wrong name.
+    partial = health.kalshi_429_hourly_lines(
+        {}, {}, {}, totals, now, hours=3, callers={h1: by_hour[h1]}
+    )
+    assert "| sibling    11 req   3 x 429 |" in partial[1] and "(lip 1/0)" in partial[2]
+    # Perturbation: each caller term moves the hour's line (#95).
+    for moved in (
+        {**by_hour[h0], "backfill": (1, 6)},
+        {**by_hour[h0], "backfill": (2, 5)},
+        {**by_hour[h0], "coinrace": (2, 4)},
+        {**by_hour[h0], "lip": (0, 2)},
+        {**by_hour[h0], "lip": (1, 1)},
+    ):
+        got = health.kalshi_429_hourly_lines(
+            {}, {}, {}, totals, now, hours=3, callers={**by_hour, h0: moved}
+        )
+        assert got[1] != table[1], moved
+
+
+def test_the_hourly_cli_reads_the_trace_once_and_passes_the_split(monkeypatch, capsys) -> None:
+    h0 = health._hour_key(_H)
+    seen: list[float] = []
+    monkeypatch.setattr(health, "read_kalshi_429_hourly", lambda hours: ({}, {}, {}))
+    monkeypatch.setattr(
+        health,
+        "read_sibling_callers_hourly",
+        lambda since: seen.append(since) or {h0: {"backfill": (1, 5)}},
+    )
+    monkeypatch.setattr(
+        health, "read_sibling_429_hourly", lambda *a, **k: pytest.fail("a second trace read")
+    )
+    assert health.kalshi_429_hourly_main(2) == 0
+    assert len(seen) == 1
+    assert "(its callers, req/429s)" in capsys.readouterr().out
+    monkeypatch.setattr(health, "read_sibling_callers_hourly", lambda since: None)
+    assert health.kalshi_429_hourly_main(2) == 0
+    assert "sibling trace absent" in capsys.readouterr().out
+
+
+def test_429_pairing_names_the_sibling_job_behind_the_nearest_refusal(monkeypatch, capsys) -> None:
+    ours = "\n".join(
+        [
+            _jlt(
+                _H + 2.0,
+                MESSAGE="[kalshi] ... HTTP 429",
+                _SYSTEMD_USER_UNIT="hyxlab-collect.service",
+            ),
+            _jlt(
+                _H + 100.0,
+                MESSAGE="[kalshi] ... HTTP 429",
+                _SYSTEMD_USER_UNIT="hyxlab-sweep.service",
+            ),
+        ]
+    )
+    events = health.parse_kalshi_429_events(ours)
+    trace = [
+        json.dumps({"ts": _H + 1.0, "kind": "429", "caller": "coinrace"}),
+        json.dumps({"ts": _H + 1.0, "kind": "429", "caller": "backfill"}),
+        json.dumps({"ts": _H + 1.5, "kind": "slot", "caller": "coinrace"}),
+        json.dumps({"ts": _H + 90.0, "kind": "429"}),
+        json.dumps({"ts": _H - 5.0, "kind": "429", "caller": "coinrace"}),  # before the window
+    ]
+    callers = health.parse_sibling_429_callers(trace, since_ts=_H)
+    assert callers == [
+        (_H + 1.0, "backfill"),
+        (_H + 1.0, "coinrace"),
+        (_H + 90.0, health.SIBLING_UNNAMED),
+    ]
+    assert health.parse_sibling_429_events(trace, since_ts=_H) == [_H + 1.0, _H + 1.0, _H + 90.0]
+    sib = [ts for ts, _ in callers]
+    lines = health.kalshi_429_pair_lines(events, sib, hours=1, callers=callers)
+    # Two jobs refused in the same instant are both the nearest one.
+    assert lines[1].endswith("nearest sibling 429    -1.0s (backfill+coinrace)  <- same event")
+    assert lines[2].endswith("nearest sibling 429   -10.0s ((no caller))")
+    assert lines[-1].endswith(
+        "sibling 429s in window: 3 (by caller: (no caller) 1, backfill 1, coinrace 1)"
+    )
+    # Without the names the table is what it was.
+    plain = health.kalshi_429_pair_lines(events, sib, hours=1)
+    assert plain[1].endswith("-1.0s  <- same event") and plain[-1].endswith("in window: 3")
+    # Most refused first on the summary.
+    more = [*callers, (_H + 95.0, "coinrace")]
+    assert health.kalshi_429_pair_lines(events, [ts for ts, _ in more], hours=1, callers=more)[
+        -1
+    ].endswith("(by caller: coinrace 2, (no caller) 1, backfill 1)")
+
+    # The CLI reads the trace once, with the names.
+    monkeypatch.setattr(health, "_journal_hourly", lambda args, hours: ours)
+    monkeypatch.setattr(health, "read_sibling_429_callers", lambda since: callers)
+    monkeypatch.setattr(
+        health, "read_sibling_429_events", lambda *a, **k: pytest.fail("a second trace read")
+    )
+    assert health.kalshi_429_pairs_main(1) == 0
+    assert "(backfill+coinrace)  <- same event" in capsys.readouterr().out
+    monkeypatch.setattr(health, "read_sibling_429_callers", lambda since: None)
+    assert health.kalshi_429_pairs_main(1) == 0
+    assert "sibling trace absent; 2 hyxlab 429(s) unpaired" in capsys.readouterr().out
+
+
+def test_the_pairs_reader_merges_rotated_traces_with_their_callers(tmp_path: Path) -> None:
+    base = tmp_path / "t.jsonl"
+    assert health.read_sibling_429_callers(0.0, base) is None
+    assert health.read_sibling_429_events(0.0, base) is None
+    base.write_text(json.dumps({"ts": _H + 9.0, "kind": "429", "caller": "lip"}) + "\n")
+    (tmp_path / "t.jsonl.1").write_text(
+        json.dumps({"ts": _H + 1.0, "kind": "429", "caller": "coinrace"}) + "\n"
+    )
+    assert health.read_sibling_429_callers(_H, base) == [(_H + 1.0, "coinrace"), (_H + 9.0, "lip")]
+    assert health.read_sibling_429_events(_H, base) == [_H + 1.0, _H + 9.0]
+
+
 def test_cli_hourly_flag_parses_hours_and_rejects_nonsense(monkeypatch, capsys) -> None:
     seen: list[int] = []
     monkeypatch.setattr(health, "kalshi_429_hourly_main", lambda hours: seen.append(hours) or 0)
