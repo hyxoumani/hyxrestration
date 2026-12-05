@@ -471,10 +471,11 @@ AUDIT_SETTLE_S = 600
 #: prints and the venue still serves 109, 1,021, 19 and 1,335 more of theirs
 #: from after the 12-02 run's start (two controls under the cap: 0). The walk
 #: has no such cap. The tail stays -- this is the market's last fetch, with
-#: no rotation day behind it -- so the join can only add prints. False (the
-#: default until the open segment's first production run is read) leaves the
-#: closed segment as it was.
-CLOSED_WALK = False
+#: no rotation day behind it -- so the join can only add prints. On since
+#: 2026-12-05, after the open segment's first production run read clean
+#: (`audit_missed` 0 of 14,621 prints on 842 markets, 0 fallbacks, 0 foreign
+#: rows); False leaves the closed segment tails-only, as it was.
+CLOSED_WALK = True
 #: Pages one merged walk of CLOSED markets may take: a closing day is a
 #: burst, and a walk cut short here still keeps what it fetched (the tail is
 #: fetched regardless).

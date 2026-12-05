@@ -415,9 +415,10 @@ def test_with_the_switch_off_the_closed_segment_is_as_it_was(monkeypatch):
     assert plan.closed_batches == set() and plan.block()["markets"]["closed_walked"] == 0
 
 
-def test_the_switch_ships_off():
-    """Flipped by hand once the open segment's first production run is read."""
-    assert ps.CLOSED_WALK is False
+def test_the_switch_is_on():
+    """Flipped 2026-12-05, once the open segment's first production run was
+    read; the first-seen walk beside it stays off (disk)."""
+    assert ps.CLOSED_WALK is True
 
 
 def test_the_sweep_hands_the_plan_the_closed_markets_it_fetches_and_not_the_skipped(
