@@ -2448,20 +2448,27 @@ the fetching a kill loses, ~22 min of a quiet open segment). Read the
 next done line's `attach_wait: N attaches` (predicted 26-46),
 `flush_steps_min.trades` (3-8 min) and `held ... in total` (350-800 s).
 
-**Prices are still one request a token (lead, 12-05; client built, caller
-not).** Each fetched market costs two `/prices-history` requests and half
-a second of pause: 13,942 requests on 12-05 and, by arithmetic, ~76 min of
-the open segment's 125.8. The CLOB serves 20 tokens to a request
-(`POST /batch-prices-history`, contract in [venues](venues.md); 23 of 23
-tokens equal to the single endpoint point for point), and on the slot
-every token that gained points in a run had its watermark inside 26 h of
-the run's start (median 20 new points), so a batch is 20 tokens from the
-oldest watermark among them. `polymarket_prices.prices_batch` is the
-client; the plan that calls it (batches in loop order, singles for a
-token with no recent watermark and for a refused batch, a rotation-day
-audit against singles, a switch shipped off) is designed in status.md's
-12-05 09:27Z entry and not built. Estimated: ~700 requests for 13,942,
-`elapsed_min` 267 -> ~180.
+**Prices 20 tokens to a request (`PRICES_BATCH`, built 12-05, OFF).** Each
+fetched market costs two `/prices-history` requests and half a second of
+pause: 13,942 requests on 12-05, ~107 min of that run's 225 min of fetch
+walls at the measured 0.46 s each. The CLOB serves 20 tokens to a request
+(`POST /batch-prices-history`, contract in [venues](venues.md)): each
+token's list is the single endpoint's point for point (23 of 23 tokens),
+and a token's sample times do not depend on the request's start (4 of 4),
+so a batch can start at the oldest watermark among its tokens. On the
+slot, every token that gained points in a run had its watermark inside
+26 h of the run's start (median 20 new points). `poly_sweep.PricePlan`:
+batches of watermarked tokens in loop order, a market's two together, each
+token cut at its own start; singles for a token with no watermark inside
+13 days and for a refused batch; on a market's rotation day both ways,
+the single archived and `audit_missed` counting what the batch lacked.
+The done line gains `prices_batch`. Rehearsal on 100 markets from the
+12-05 slot's watermarks: 200 singles in 92 s against 10 batches + 38
+audit singles in 22 s; 4,046 settled points identical on 200 of 200
+tokens; audit 0 missed of 744. Estimated ~87 min off a run (`elapsed_min`
+267 -> ~180). Off until the 12-06 run (flush trigger, closed walk) is
+read; the flip and its predictions are in status.md's 12-05 third entry.
+First-seen tokens' 14-day chunks are still singles.
 
 **The tape backfill (`collector/poly_tape_backfill.py`, built 12-05, by
 hand, NOT yet run).** Counts the population on the newest backup slot

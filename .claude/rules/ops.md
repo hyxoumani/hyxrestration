@@ -1151,6 +1151,14 @@
   trades` beside `held ... in total`. A trigger counted in a unit (markets,
   series, cycles) is re-read whenever a change empties or shrinks what
   one unit carries.
+- The poly sweep can ask price history 20 tokens to a request
+  (`poly_sweep.PRICES_BATCH`, built and rehearsed 12-05, OFF until the
+  12-06 run is read; `PricePlan`). Once on, read `[poly] price plan:` and
+  the done line's `prices_batch`: `audit_missed` must be 0 (a rotation-day
+  token is asked both ways; nonzero is the batch dropping points that sit
+  below tomorrow's watermark -- switch off and promote), and
+  `fallback_batches` in the tens is the venue refusing the batch, which
+  then costs what singles did with nothing lost.
 - Before a promote, run every test that scans the repo plus every test
   naming a touched module (43 files, ~60 s on 12-05) -- the gate stopped
   twice in two days on a scanner outside a by-eye pre-check, 8 min each:

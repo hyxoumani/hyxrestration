@@ -152,9 +152,11 @@ markets/candles are unrecoverable. Streams are unrecoverable everywhere.
   token is ABSENT from the map; a repeated id is answered once; no
   rate-limit header. Point for point the single endpoint's list on 23 of
   23 tokens checked. `GET /prices-history` with a comma list answers 200
-  and an EMPTY history -- never batch that way. Client:
-  `collector/venues/polymarket_prices.py` (`prices_batch`), not yet called
-  by the sweep.
+  and an EMPTY history -- never batch that way. A token's sample times
+  do not depend on the request's start (4 of 4: points asked from 2.7 h
+  earlier, cut at the later start, are the later start's points). Client:
+  `collector/venues/polymarket_prices.py` (`prices_batch`); the sweep calls
+  it under `poly_sweep.PRICES_BATCH` (off on 12-05).
 - **Gamma 500s on the LAST page of a long keyset chain** instead of
   returning `next_cursor: null`. Triggered by the walk's own volume
   FLOOR, not by the clock and not by the page index — banded probes
