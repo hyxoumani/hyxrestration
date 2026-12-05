@@ -70,6 +70,10 @@ ALLOWED: dict[str, tuple[str, str]] = {
     ),
     "collector/backfill.py": ("SELF", "5 series x 50 pages plus a candle call per market"),
     "collector/reconcile.py": ("SELF", "re-repairs the same work order against a blind ledger"),
+    "collector/poly_tape_backfill.py": (
+        "SELF",
+        "by hand, ~3.5 h of paced tape walks over one resumable worklist (mistakes #279)",
+    ),
     # -- POLLER: cycle loop, guarded by the writer lock + skip record ----
     "collector/collect.py": (
         "POLLER",

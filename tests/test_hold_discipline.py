@@ -280,6 +280,11 @@ def test_the_publisher_set_is_the_one_this_rule_was_written_for():
         # one read-only read of the archived results, ~25 min of HTTP with
         # nothing held, one burst for the UPDATE.
         "collector/poly_result_repair.py",
+        # The by-hand tape backfill past the tail's cap (2026-12-05, mistakes
+        # #279): one read-only count on a backup slot (or the live file when
+        # there is none), hours of HTTP with nothing held, one burst per 20
+        # markets.
+        "collector/poly_tape_backfill.py",
         # The Polymarket archival sweep (2026-10-17): the longest-running
         # writer of the collector's file (15.5-17.4h a day), one flocked
         # burst per batch through the `_open` wrapper, never summed. The

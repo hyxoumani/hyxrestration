@@ -76,6 +76,11 @@ ALLOWED: dict[str, tuple[str, str]] = {
         " results are read on a READ-ONLY store, every Gamma request happens"
         " with nothing held, one writer_burst for the UPDATE",
     ),
+    "collector/poly_tape_backfill.py::_flush": (
+        "BURST",
+        "by-hand tape backfill (mistakes #279): every walk happens with nothing"
+        " held, one writer_burst per 20 markets carries the finished rows",
+    ),
     "collector/reconcile.py::reconcile": (
         "BURST",
         "a batch that resolved to nothing takes no lock at all",
