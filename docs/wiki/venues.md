@@ -156,7 +156,10 @@ markets/candles are unrecoverable. Streams are unrecoverable everywhere.
   do not depend on the request's start (4 of 4: points asked from 2.7 h
   earlier, cut at the later start, are the later start's points). Client:
   `collector/venues/polymarket_prices.py` (`prices_batch`); the sweep calls
-  it under `poly_sweep.PRICES_BATCH` (off on 12-05).
+  it under `poly_sweep.PRICES_BATCH` (off on 12-05). Five consecutive
+  14-day batch requests return a token's 62 days as the single chunked
+  path does: 123 of 123 tokens (3 probed, 120 through the plan's
+  rehearsal, 66,301 points).
 - **Gamma 500s on the LAST page of a long keyset chain** instead of
   returning `next_cursor: null`. Triggered by the walk's own volume
   FLOOR, not by the clock and not by the page index — banded probes

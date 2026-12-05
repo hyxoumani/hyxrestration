@@ -1158,7 +1158,11 @@
   token is asked both ways; nonzero is the batch dropping points that sit
   below tomorrow's watermark -- switch off and promote), and
   `fallback_batches` in the tens is the venue refusing the batch, which
-  then costs what singles did with nothing lost.
+  then costs what singles did with nothing lost. A token with no
+  watermark rides a batch of its own kind, five 14-day requests for 20
+  tokens (`first_tokens`; `requests` counts requests, `batches` batches):
+  `first_tokens` far above twice the tail plan's `full_new` is tokens the
+  venue never priced, asked 62 d back every run.
 - Before a promote, run every test that scans the repo plus every test
   naming a touched module (43 files, ~60 s on 12-05) -- the gate stopped
   twice in two days on a scanner outside a by-eye pre-check, 8 min each:

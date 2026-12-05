@@ -2470,10 +2470,27 @@ tokens; audit 0 missed of 744. Estimated ~87 min off a run (`elapsed_min`
 read; the flip and its predictions are in status.md's 12-05 third entry.
 QA's `polymarket since-walk audited clean` reads the block's audit from
 the same done line (FAIL on `audit_missed`, on most planned tokens
-falling back, on 100+ batched tokens with none audited). First-seen
-tokens' 14-day chunks are still singles; probed 12-05: five batched
-chunks return a new token's 62 days identical to the single path (3 of 3
-tokens, 1,403-1,408 points), so the plan can take them too.
+falling back, on 100+ batched tokens with none audited).
+
+**First-seen tokens ride the plan too (12-05 14:30Z, same switch, still
+OFF).** A token with no watermark is asked `FIRST_SEEN_DAYS` = 62 days
+back, which the single path walks as five 14-day requests per token --
+~2,960 requests for 12-05's 296 new markets. `PricePlan` now batches such
+tokens 20 to a batch APART from watermarked ones (a first-seen batch is a
+request per 14-day chunk, so a watermarked token must never ride in one),
+over the same five windows; a refused chunk refuses the whole batch and
+its tokens go to the single path whole; the rotation-day audit applies
+unchanged. Only a token whose watermark is older than 13 days is still
+single. The block gains `first_tokens` and `requests` (`batches` counts
+batches, and a first-seen batch is five requests); the plan line ends
+`(N of them first seen, asked 62 d back)`. Rehearsal 14:22-14:28Z on 60
+markets asked from scratch -- the venue's 30 newest open markets (7-40
+points a token) and 30 established ones (to 1,413 points): the plan, 30
+batch requests + 16 audited tokens' singles, 53 s; the single path, ~600
+requests, 268 s; **66,301 settled points identical on 120 of 120 tokens**
+as multisets, 0 only in either arm; audit 0 missed of 10,417 points.
+At 12-05's counts that is ~150 batch requests + ~85 audited tokens' 425
+singles for 2,960 -- about 18 min of the run.
 
 **The tape backfill (`collector/poly_tape_backfill.py`, built 12-05, by
 hand, NOT yet run).** Counts the population on the newest backup slot

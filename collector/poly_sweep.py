@@ -775,6 +775,13 @@ PRICES_BATCH = False
 #: path: the batch refuses a span past 15 d (`polyprices.BATCH_MAX_SPAN_S`
 #: is 14), and a day of margin covers a run that starts late.
 PRICE_BATCH_MAX_AGE_S = 13 * 86400
+#: How far back a token with no watermark is asked: the venue's ~60 d of
+#: retained history with margin. Longer than one batch request may span, so
+#: a first-seen batch is asked in `polyprices.BATCH_MAX_SPAN_S` chunks --
+#: the windows `prices_history_range` asks one token at a time (2026-12-05:
+#: 3 of 3 probed tokens and 120 of 120 through the plan's rehearsal hold
+#: the single path's points, 66,301 of them, none only in either arm).
+FIRST_SEEN_DAYS = 62
 
 
 class PricePlan:
@@ -785,9 +792,12 @@ class PricePlan:
     watermark, a market's two tokens together, and a batch is fetched when
     the loop reaches its first member -- inside that market's fetch, so the
     outage pause covers it -- from the OLDEST watermark among its tokens;
-    each token then takes the points at or after its own start. A token with
-    no watermark (first seen: 62 days in 14-day chunks) or an old one, and
-    every token of a batch the venue refused, is asked singly, as before.
+    each token then takes the points at or after its own start. Tokens with
+    no watermark (first seen) are batched apart from those, 20 to a batch
+    from `FIRST_SEEN_DAYS` back, and such a batch is one request per 14-day
+    chunk: a single request for each of them was five. A token with an old
+    watermark, and every token of a batch the venue refused (any chunk of
+    it), is asked singly, as before.
 
     The audit is the since-walk's: on a market's rotation day
     (`FULL_TAIL_EVERY_DAYS`) its tokens are asked singly AS WELL, the single
@@ -806,6 +816,7 @@ class PricePlan:
         self.counts: dict[str, int] = dict.fromkeys(
             (
                 "batches",
+                "requests",
                 "batched_tokens",
                 "points",
                 "single_tokens",
@@ -819,33 +830,58 @@ class PricePlan:
             0,
         )
         now_s = now.timestamp()
-        starts: list[int] = []
+        first_start = int((now - timedelta(days=FIRST_SEEN_DAYS)).timestamp())
+        self.first_tokens = 0
+        # The batch still filling, per kind: a first-seen batch costs a
+        # request per chunk, so a watermarked token never rides in one.
+        filling: dict[bool, int] = {}
         for _cond, pair in markets:
-            mine = []
-            for token in pair:
+            mine: dict[bool, list[tuple[str, int]]] = {False: [], True: []}
+            for token in dict.fromkeys(pair):
+                if token in self.batch_of:
+                    continue
                 wm = watermarks.get(token)
-                if wm is None or token in self.batch_of:
+                if wm is None:
+                    mine[True].append((token, first_start))
                     continue
                 wm_s = wm.replace(tzinfo=UTC).timestamp()
                 if now_s - wm_s <= PRICE_BATCH_MAX_AGE_S:
-                    mine.append((token, int(wm_s) + 1))
-            if not mine:
-                continue
-            if not self.batches or len(self.batches[-1][1]) + len(mine) > polyprices.BATCH_TOKENS:
-                self.batches.append((0, []))
-                starts.append(mine[0][1])
-            b = len(self.batches) - 1
-            for token, start in mine:
-                self.batches[b][1].append(token)
-                self.batch_of[token] = b
-                starts[b] = min(starts[b], start)
-            self.batches[b] = (starts[b], self.batches[b][1])
+                    mine[False].append((token, int(wm_s) + 1))
+            for first, tokens in mine.items():
+                if not tokens:
+                    continue
+                b = filling.get(first)
+                if b is None or len(self.batches[b][1]) + len(tokens) > polyprices.BATCH_TOKENS:
+                    b = filling[first] = len(self.batches)
+                    self.batches.append((tokens[0][1], []))
+                start = min(self.batches[b][0], *(s for _, s in tokens))
+                self.batches[b] = (start, self.batches[b][1])
+                for token, _ in tokens:
+                    self.batches[b][1].append(token)
+                    self.batch_of[token] = b
+                self.first_tokens += len(tokens) if first else 0
 
     def _fetch(self, sess, b: int) -> None:
+        """Ask batch `b`: one request, or one per `BATCH_MAX_SPAN_S` chunk of
+        a span longer than that (a first-seen batch), over the windows
+        `prices_history_range` walks. A refused chunk refuses the batch."""
         start, tokens = self.batches[b]
         t_fetch = time.time()
-        got = polyprices.prices_batch(tokens, start, session=sess)
-        time.sleep(REQUEST_PAUSE_S)
+        end = int(t_fetch)
+        got: dict[str, list[dict]] | None = {t: [] for t in tokens}
+        t = start
+        while got is not None and t < end:
+            part = polyprices.prices_batch(
+                tokens, t, min(t + polyprices.BATCH_MAX_SPAN_S, end), session=sess
+            )
+            time.sleep(REQUEST_PAUSE_S)
+            self.counts["requests"] += 1
+            if part is None:
+                got = None
+                break
+            for token, points in part.items():
+                got[token].extend(points)
+            t += polyprices.BATCH_MAX_SPAN_S
         self.counts["batches"] += 1
         if got is None:
             self.counts["fallback_batches"] += 1
@@ -871,7 +907,9 @@ class PricePlan:
         if got is None:
             c["single_tokens"] += 1
             return self._single(sess, token, start)
-        mine = [h for h in got.get(token, []) if int(h["t"]) >= start]
+        # Taken once and dropped: a first-seen batch can hold 20 tokens x
+        # ~1,400 points, and the plan outlives the fetch by hours.
+        mine = [h for h in got.pop(token, ()) if int(h["t"]) >= start]
         c["batched_tokens"] += 1
         c["points"] += len(mine)
         if zlib.crc32(cond.encode()) % FULL_TAIL_EVERY_DAYS != self.day % FULL_TAIL_EVERY_DAYS:
@@ -897,7 +935,11 @@ class PricePlan:
 
     def block(self) -> dict:
         """The done line's `prices_batch`."""
-        return {"planned_tokens": len(self.batch_of), **self.counts}
+        return {
+            "planned_tokens": len(self.batch_of),
+            "first_tokens": self.first_tokens,
+            **self.counts,
+        }
 
 
 def _fetch_market(sess, m, cond, pair, watermarks, now, batch, plan, prices=None) -> None:
@@ -913,7 +955,7 @@ def _fetch_market(sess, m, cond, pair, watermarks, now, batch, plan, prices=None
         start = (
             int(wm.replace(tzinfo=UTC).timestamp()) + 1
             if wm
-            else int((now - timedelta(days=62)).timestamp())
+            else int((now - timedelta(days=FIRST_SEEN_DAYS)).timestamp())
         )
         if prices is not None:
             hist = prices.history(sess, token, cond, start)
@@ -1069,7 +1111,8 @@ def sweep(
         price_plan = PricePlan(fetched, watermarks, now)
         print(
             f"[poly] price plan: {len(price_plan.batch_of)} token(s) in"
-            f" {len(price_plan.batches)} batch(es) of {2 * len(fetched)} to fetch",
+            f" {len(price_plan.batches)} batch(es) of {2 * len(fetched)} to fetch"
+            f" ({price_plan.first_tokens} of them first seen, asked {FIRST_SEEN_DAYS} d back)",
             flush=True,
         )
 

@@ -171,10 +171,13 @@ def test_the_daily_run_calls_the_audit_outside_every_archive_section():
 def _prices(**over) -> dict:
     """A clean run's `prices_batch`, built by the PRODUCER (#95)."""
     markets = [(f"0x{i:05x}", (f"y{i}", f"n{i}")) for i in range(140)]
-    wms = {t: datetime(2026, 12, 4, 9, 0) for _, pair in markets for t in pair}
+    # The last ten markets are first seen: one batch of twenty, five requests.
+    wms = {t: datetime(2026, 12, 4, 9, 0) for _, pair in markets[:130] for t in pair}
     blk = ps.PricePlan(markets, wms, NOW).block()
-    assert blk["planned_tokens"] == 280 and blk["audit_missed"] == 0
-    blk.update(batches=14, batched_tokens=280, points=5600, audit_tokens=40, audit_points=800)
+    assert (blk["planned_tokens"], blk["first_tokens"]) == (280, 20)
+    assert blk["audit_missed"] == 0 and blk["requests"] == 0
+    blk.update(batches=14, requests=18, batched_tokens=280, points=5600)
+    blk.update(audit_tokens=40, audit_points=800)
     blk.update(over)
     return blk
 
@@ -189,8 +192,21 @@ def test_a_clean_price_audit_passes_and_says_what_it_audited(capsys):
     qa.qa_poly_since_audit(_line(_block(), prices=_prices()), NOW)
     out = capsys.readouterr().out
     assert out.startswith("PASS") and qa._failures == []
-    assert "prices: 280 of 280 planned token(s) from 14 batch request(s), 0 asked singly" in out
+    assert (
+        "prices: 280 of 280 planned token(s) (20 first seen) from 18 batch request(s),"
+        " 0 asked singly"
+    ) in out
     assert "audit 40 token(s), 800 point(s), 0 missed" in out
+
+
+def test_a_price_block_from_before_the_request_count_reads_its_batches(capsys):
+    """Until first-seen batches a batch was one request and the block had
+    no `requests`; such a line must not print `from 0 batch request(s)`."""
+    blk = _prices()
+    del blk["requests"], blk["first_tokens"]
+    qa.qa_poly_since_audit(_line(_block(), prices=blk), NOW)
+    out = capsys.readouterr().out
+    assert "planned token(s) (0 first seen) from 14 batch request(s)" in out
 
 
 def test_a_price_point_the_batch_dropped_fails_and_names_the_switch(capsys):

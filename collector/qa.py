@@ -5368,9 +5368,12 @@ def _price_batch_faults(blk: dict) -> tuple[list[str], str]:
             f"{n('batched_tokens'):,} token(s) served from batches and none audited:"
             " the witness is silent"
         )
+    # `requests` since 2026-12-05: a first-seen batch is a request per
+    # 14-day chunk. A line from before it asked one request a batch.
     detail = (
-        f"prices: {n('batched_tokens'):,} of {n('planned_tokens'):,} planned token(s) from"
-        f" {n('batches'):,} batch request(s), {n('single_tokens'):,} asked singly; audit"
+        f"prices: {n('batched_tokens'):,} of {n('planned_tokens'):,} planned token(s)"
+        f" ({n('first_tokens'):,} first seen) from {n('requests') or n('batches'):,} batch"
+        f" request(s), {n('single_tokens'):,} asked singly; audit"
         f" {n('audit_tokens'):,} token(s), {n('audit_points'):,} point(s),"
         f" {n('audit_missed')} missed"
     )
