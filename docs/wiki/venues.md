@@ -186,8 +186,14 @@ markets/candles are unrecoverable. Streams are unrecoverable everywhere.
   of 40 ever quoted). So `sweep.PURGE_HORIZON_DAYS` (60, from close) is a
   cost bound on a dormant series' resume, not evidence that a given old
   market is gone: the late-settler repair asks unclamped
-  (`sweep_series(purge_clamp=False)`). How long after SETTLEMENT the
-  venue keeps a market is not measured.
+  (`sweep_series(purge_clamp=False)`). The clock that does apply is
+  SETTLEMENT (probed 12-05 21:44Z, 11 listings of one hour each by
+  `min_settled_ts`, plus one candle request): rows for hours 61, 62, 63,
+  64 and 66 days back (the last settled 09-30 22:44Z), none for 68, 71,
+  75, 90, 120 or 180 -- so the settled listing ends between 66 and 68
+  days after settlement, and a market settled 61 days ago still served
+  18 hourly candles. A never-listed market is repairable for about 66
+  days from the day it SETTLED, whatever its close.
 - **Gamma 500s on the LAST page of a long keyset chain** instead of
   returning `next_cursor: null`. Triggered by the walk's own volume
   FLOOR, not by the clock and not by the page index — banded probes

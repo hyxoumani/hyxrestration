@@ -426,9 +426,10 @@ def _no_live_settled_walk(monkeypatch):
     from collector import settled_audit
 
     def refuse(sess, params):
-        raise AssertionError(
-            "a test reached the live settled-markets listing (collector.settled_audit)"
-        )
+        # `pytest.fail`, not an AssertionError: its exception derives from
+        # BaseException, so neither the step's own `except` nor the sweep's
+        # catch-all around the step can file a test's mistake as a venue error.
+        pytest.fail("a test reached the live settled-markets listing (collector.settled_audit)")
 
     monkeypatch.setattr(settled_audit, "fetch_markets", refuse)
 

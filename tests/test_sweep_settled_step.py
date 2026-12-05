@@ -190,3 +190,42 @@ def test_the_step_end_to_end_through_the_real_run_step(monkeypatch, tmp_path, ca
     (rec,) = sa.read_ledger(sa.LEDGER)  # the conftest's redirected ledger
     assert rec["complete"] is True and rec["run_start"] == now - 5 * 3600
     assert "repaired KXSILVERH at 2026-12-04T06:00:00Z" in capsys.readouterr().out
+
+
+def test_a_step_that_raises_anything_does_not_cost_the_run_its_done_line(main, monkeypatch):
+    """Every series is persisted when the step runs: a row the step cannot
+    parse, or a bug in it, is an `error` block on the done line -- which QA
+    fails -- and never a traceback in place of the line."""
+
+    def boom(db, sess, run_start, **kw):
+        raise ValueError("Invalid isoformat string: 'soon'")
+
+    monkeypatch.setattr(sweep_mod.settled_audit, "run_step", boom)
+    blk, _ = main([])
+    assert blk["status"] == "error"
+    assert "uncaught in the step: ValueError: Invalid isoformat string" in blk["error"]
+    for lst in (qa._failures, qa._ran, qa._skipped):
+        lst.clear()
+    line = f"2026-12-06T11:31:07+0000 hyz python[1]: [sweep] done: {{'settled_audit': {blk!r}}}"
+    qa.qa_kalshi_settled_audit(line, datetime(2026, 12, 6, 17, 10, tzinfo=UTC))
+    assert qa._failures == ["kalshi late settlers audited and repaired"]
+    qa._failures.clear()
+    qa._ran.clear()
+
+
+def test_a_standing_run_that_reaches_the_venue_fails_the_test_that_drove_it(monkeypatch, capsys):
+    """The conftest refusal against the catch-all above: a sweep test that
+    drives `main` without faking the step must fail, not read `error`."""
+
+    @contextmanager
+    def fake_burst(db, lock_file=None):
+        yield _StubStore()
+
+    monkeypatch.setattr(sweep_mod, "writer_burst", fake_burst)
+    monkeypatch.setattr(sweep_mod, "instance_lock_or_reason", lambda name: (_FakeLock(), None))
+    monkeypatch.setattr(sweep_mod, "run_sweep", lambda *a, **k: {"series": 3, "aborted": False})
+    monkeypatch.setattr(sweep_mod, "SETTLED_AUDIT_STEP", True)
+    monkeypatch.setattr(sa.time, "sleep", lambda s: None)
+    monkeypatch.setattr("sys.argv", ["sweep"])
+    with pytest.raises(pytest.fail.Exception, match="live settled-markets listing"):
+        sweep_mod.main()

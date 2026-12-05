@@ -619,5 +619,5 @@ def test_a_ledger_that_cannot_be_written_is_said_and_not_raised(tmp_path, monkey
 def test_the_walks_default_fetch_is_refused_in_the_suite():
     """The conftest pin: a step test that forgets to fake the walk fails
     here, not at the venue."""
-    with pytest.raises(AssertionError, match="live settled-markets listing"):
+    with pytest.raises(pytest.fail.Exception, match="live settled-markets listing"):
         sa.walk_settled(0, 60, None, pause_s=0)

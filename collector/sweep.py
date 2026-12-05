@@ -1827,9 +1827,21 @@ def main() -> None:
         # never looked at.
         standing = args.series is None and args.limit is None and args.refetch_from is None
         if SETTLED_AUDIT_STEP and standing:
-            totals["settled_audit"] = late_settler_step(
-                args.db, args.days, run_start, bool(totals.get("aborted"))
-            )
+            try:
+                totals["settled_audit"] = late_settler_step(
+                    args.db, args.days, run_start, bool(totals.get("aborted"))
+                )
+            except Exception as e:  # noqa: BLE001
+                # `run_step` answers the venue, the archive and the disk in
+                # its block; anything else (a row this code cannot parse, a
+                # bug) must still not cost a finished run its done line --
+                # every series is persisted by now, and the line below is
+                # what QA and the digest read the run from. No ledger record
+                # was written, so the next window starts where this one did.
+                totals["settled_audit"] = {
+                    "status": "error",
+                    "error": f"uncaught in the step: {type(e).__name__}: {str(e)[:160]}",
+                }
         # `rows=False`: the per-attach sample is thousands of rows here and
         # the margin is the whole message. Printed on its own line, before
         # the closing census -- which takes a burst of its own and would
