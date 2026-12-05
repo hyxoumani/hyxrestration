@@ -196,10 +196,43 @@ def test_the_journal_read_is_the_sweeps_unit_over_the_lookback(tmp_path, monkeyp
     qa.qa_kalshi_settled_audit(None, NOW)
     ((unit, since, until),) = asked
     assert unit == "hyxlab-sweep.service" and until == NOW
-    assert (until - since).total_seconds() / 3600 == qa.KALSHI_SETTLED_AUDIT_LOOKBACK_H
-    # Yesterday's done line (the unit starts 06:10Z and a batched run is
-    # ~5.2 h) must sit outside the read at QA's 17:10Z.
-    assert qa.KALSHI_SETTLED_AUDIT_LOOKBACK_H < 24 - 2
+    # From today's slot, not a count of hours back.
+    assert since == datetime(2026, 12, 6, 6, 10, tzinfo=UTC)
+
+
+def test_the_slot_is_the_newest_start_at_or_before_now():
+    slot = qa.kalshi_sweep_slot
+    assert slot(datetime(2026, 12, 6, 6, 10, tzinfo=UTC)) == datetime(
+        2026, 12, 6, 6, 10, tzinfo=UTC
+    )
+    assert slot(datetime(2026, 12, 6, 6, 9, 59, tzinfo=UTC)) == datetime(
+        2026, 12, 5, 6, 10, tzinfo=UTC
+    )
+    assert slot(datetime(2026, 12, 6, 23, 59, tzinfo=UTC)) == datetime(
+        2026, 12, 6, 6, 10, tzinfo=UTC
+    )
+
+
+def test_the_slot_constant_is_the_timers():
+    """A moved timer must restate it: the reader's window is anchored there."""
+    import re
+    from pathlib import Path
+
+    unit = Path(__file__).resolve().parent.parent / "scripts/systemd/hyxlab-sweep.timer"
+    (hh, mm) = re.search(
+        r"^OnCalendar=\*-\*-\* (\d\d):(\d\d):00 UTC$", unit.read_text(), re.M
+    ).groups()
+    assert (int(hh), int(mm)) == qa.KALSHI_SWEEP_SLOT_UTC
+
+
+def test_yesterdays_late_done_line_is_never_read_as_todays(tmp_path, monkeypatch, capsys):
+    """Measured: the 12-03 catch-up run printed its done line at 21:44Z,
+    19.4 h before the next day's 17:10Z QA, whose own sweep ran until
+    19:13Z. A 20 h lookback judged the stale line as the day's audit."""
+    stale = _block(tmp_path, monkeypatch, status="error", error="OSError: x")
+    qa.qa_kalshi_settled_audit(_line(stale, "2026-12-05T21:44:59+0000"), NOW)
+    assert qa._failures == [] and qa._ran == [] and qa._skipped == [SECTION]
+    assert "since the sweep's 12-06 06:10Z slot" in capsys.readouterr().out
 
 
 def test_the_newest_done_line_is_the_one_judged(tmp_path, monkeypatch):

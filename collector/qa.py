@@ -5472,13 +5472,22 @@ def qa_poly_since_audit(text: str | None = None, now: datetime | None = None) ->
     check(name, not faults, "; ".join([*faults, detail]))
 
 
-#: Hours of the Kalshi sweep's journal the late-settler reader takes. The
-#: unit starts 06:10Z and its done line lands 11:20Z-19:15Z (5.2 h batched,
-#: 13 h on a catch-up day); QA runs 17:10Z. Today's line is at most 6 h old
-#: and yesterday's at least 22 h: outside on purpose, so a day whose sweep
-#: is still running reads UNVERIFIED and never as yesterday's audit.
-KALSHI_SETTLED_AUDIT_LOOKBACK_H = 20.0
+#: The Kalshi sweep's daily slot, UTC (`scripts/systemd/hyxlab-sweep.timer`;
+#: a test reads the unit and fails if they part). The late-settler reader
+#: takes the sweep's journal from the newest slot on, so a day whose sweep is
+#: still running reads UNVERIFIED and never as yesterday's audit. A fixed
+#: lookback cannot do that: the first cut read 20 h, and the done lines of
+#: 12-02 and 12-03 landed at 21:58Z and 21:44Z -- inside 20 h of the next
+#: day's 17:10Z QA, with that day's sweep still running both times.
+KALSHI_SWEEP_SLOT_UTC = (6, 10)
 _KALSHI_SETTLED_SECTION = "kalshi-settled-audit"
+
+
+def kalshi_sweep_slot(now: datetime) -> datetime:
+    """The newest daily start of the Kalshi sweep at or before `now`."""
+    h, m = KALSHI_SWEEP_SLOT_UTC
+    slot = now.astimezone(UTC).replace(hour=h, minute=m, second=0, microsecond=0)
+    return slot if slot <= now else slot - timedelta(days=1)
 
 
 def kalshi_settled_blocks(text: str) -> list[tuple[datetime | None, dict]]:
@@ -5516,18 +5525,23 @@ def qa_kalshi_settled_audit(text: str | None = None, now: datetime | None = None
     """
     now = now or datetime.now(UTC)
     name = "kalshi late settlers audited and repaired"
+    slot = kalshi_sweep_slot(now)
     if text is None:
-        since = now - timedelta(hours=KALSHI_SETTLED_AUDIT_LOOKBACK_H)
-        text = _journal("hyxlab-sweep.service", since, now)
-    blocks = kalshi_settled_blocks(text) if text else []
+        text = _journal("hyxlab-sweep.service", slot, now)
+    # By the line's own instant as well: a line printed before today's slot
+    # is yesterday's run however the text was come by.
+    blocks = [
+        (at, blk)
+        for at, blk in (kalshi_settled_blocks(text) if text else [])
+        if at is None or at >= slot
+    ]
     why = None
     if not blocks:
         why = (
             "the Kalshi sweep's journal is unreadable"
             if text is None
-            else "no done line carrying `settled_audit` in the last"
-            f" {KALSHI_SETTLED_AUDIT_LOOKBACK_H:g}h (the sweep is still running, did not run,"
-            " or ran with the step off)"
+            else f"no done line carrying `settled_audit` since the sweep's {slot:%m-%d %H:%MZ}"
+            " slot (the sweep is still running, did not run, or ran with the step off)"
         )
     elif blocks[-1][1]["status"] == "not_run":
         why = f"the newest run did not audit ({blocks[-1][1].get('error') or 'no reason given'})"

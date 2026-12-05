@@ -2565,8 +2565,9 @@ raised: nothing judged), `not_run`; only the first three complete the
 audit and move the next floor. The block's classes partition `listed`:
 `excluded + outside_universe + swept + settled_after_sweep +
 above_watermark + tape_owed + missed`. QA's `kalshi late settlers audited
-and repaired` (`qa_kalshi_settled_audit`, the sweep unit's journal over
-20 h so yesterday's line is never read as today's) passes on `clean` /
+and repaired` (`qa_kalshi_settled_audit`, the sweep unit's journal from
+the sweep's newest 06:10Z slot on -- a fixed lookback read the late done
+lines of 12-02 and 12-03 as the next day's) passes on `clean` /
 `repaired`, fails on the other three and on `clipped`, and is UNVERIFIED
 on `not_run` or no block. The module no longer imports `collector.sweep`
 at module level -- the sweep runs as `__main__`, and an import of it from
