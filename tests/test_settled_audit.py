@@ -126,11 +126,48 @@ def test_a_series_the_sweep_does_not_cover_is_outside_the_audit():
     assert missed == [] and counts["outside_universe"] == 1
 
 
-def test_a_market_that_settled_after_the_series_newest_sweep_is_tomorrows():
+def test_below_a_watermark_a_settled_market_is_missed_whenever_it_settled():
+    """Every later sweep asks from the watermark up: one that settled a
+    second ago, under it and with no row, is asked for by nobody."""
+    for settled in (LOOK - sa.SETTLE_MARGIN_S, LOOK - 1, LOOK + 3600):
+        missed, counts = _find({LATE: sa.Settled(CLOSE, settled, 0.0)})
+        assert [m.ticker for m in missed] == [LATE], settled
+        assert counts["settled_after_sweep"] == 0
+
+
+def test_a_series_that_errored_on_the_next_run_does_not_hide_its_late_settler():
+    """The blind spot of the first rule. Day 1: the series is swept and its
+    watermark set. The market settles after that sweep, below the watermark.
+    Day 2: the series ERRORS (a read timeout, a full disk), so its newest
+    completed sweep is still day 1's and the old rule said `settled after
+    the sweep: tomorrow's`. Day 3's window starts at day 2's run and no
+    longer contains the settlement. Under the watermark it is missed on the
+    first audit that sees it, whatever the sweep's age."""
+    day1_sweep = _e("2026-12-03 09:54:40")
+    settled = _e("2026-12-03 15:26:29")
+    missed, counts = sa.find_missed(
+        {LATE: sa.Settled(CLOSE - 86400, settled, 0.0)},
+        {"KXSILVERH": day1_sweep},
+        {"KXSILVERH": WM - 86400},
+        set(),
+        set(),
+    )
+    assert [m.ticker for m in missed] == [LATE] and not any(counts.values())
+
+
+def test_with_no_watermark_a_market_settled_after_the_sweep_is_the_next_floors():
+    """No watermark: the next sweep asks from its `--days` floor and may yet
+    take it, so only one settled before the sweep looked is missed."""
+    t = "KXMISOINDM-01NOV26-T90"
     edge = LOOK - sa.SETTLE_MARGIN_S
-    missed, counts = _find({LATE: sa.Settled(CLOSE, edge + 1, 0.0)})
+
+    def find(settled):
+        listing = {t: sa.Settled(CLOSE, settled, 0.0)}
+        return sa.find_missed(listing, {"KXMISOINDM": LOOK}, {}, set(), set())
+
+    missed, counts = find(edge + 1)
     assert missed == [] and counts["settled_after_sweep"] == 1
-    assert len(_find({LATE: sa.Settled(CLOSE, edge, 0.0)})[0]) == 1
+    assert [m.ticker for m in find(edge)[0]] == [t]
 
 
 def test_a_market_above_the_watermark_is_the_series_own_resume():

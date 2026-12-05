@@ -21,9 +21,10 @@ THE WITNESS. `/markets` filters on settlement time with no `series_ticker`
 (`min_settled_ts` / `max_settled_ts`, probed 2026-12-05: 2,500 rows in 3
 requests, every `settlement_ts` inside the 10 minutes asked; a day is ~100
 requests). So "everything that settled since yesterday" is one walk, and a
-market in it that belongs to a swept series, was settled before that
-series' newest sweep and has no `trades_swept` row is a market the sweep
-will not ask for again. Rehearsed on 29.5 h (12-04 06:00Z .. 12-05 11:30Z,
+market in it that belongs to a swept series, closes at or below that
+series' watermark and has no `trades_swept` row is a market the sweep
+will not ask for again (`find_missed` has the rule and its no-watermark
+arm). Rehearsed on 29.5 h (12-04 06:00Z .. 12-05 11:30Z,
 118,890 markets, 135 requests): 0 of the 285 series the sweep found markets
 in were absent from the walk. First run, 34 h to 12-05 15:09Z (133,968
 markets, 149 requests, the archive held 0.39 s): 74 markets in 2 series
@@ -237,11 +238,24 @@ def find_missed(
     `last_sweep` is series -> epoch of its newest completed sweep (the
     sweep's universe is its keys), `watermarks` series -> epoch, `swept` the
     walk's tickers with a `trades_swept` row, `listed` those with a
-    `markets` row. A market is missed when it was settled `margin_s` before
-    its series' newest sweep, has no swept row, was never listed, and sits
-    at or below the series' watermark -- or the series has no watermark, in
-    which case that sweep asked from its `--days` floor and would have taken
-    the market had it been above it."""
+    `markets` row. A market with neither row is missed when
+
+    - its series HAS a watermark and it closes at or below it. Whenever it
+      settled: every later sweep asks from the watermark up, so a settled
+      market under it is asked for by nobody from this moment on. (Until
+      2026-12-05 21:4xZ one that settled after the series' newest sweep was
+      filed `settled_after_sweep` and left to the next day's audit -- a day
+      late always, and never when that series errored or was skipped on the
+      next run, because the audit then measured against the stale sweep
+      again and the day after's window no longer reached it.)
+    - its series has NO watermark and it was settled `margin_s` before the
+      series' newest sweep: that sweep asked from its `--days` floor and
+      would have taken the market had it been above it. One that settled
+      later is `settled_after_sweep`: the next sweep's floor may reach it.
+
+    Sound only while no sweep of the series is between its listing and its
+    final burst -- which is why the step runs after the loop and the by-hand
+    tool stays off the sweeps' hours."""
     counts = dict.fromkeys(
         ("outside_universe", "swept", "settled_after_sweep", "above_watermark", "tape_owed"), 0
     )
@@ -249,15 +263,17 @@ def find_missed(
     for ticker, m in listing.items():
         series = series_of(ticker)
         looked = last_sweep.get(series)
+        wm = watermarks.get(series)
         if looked is None:
             counts["outside_universe"] += 1
         elif ticker in swept:
             counts["swept"] += 1
-        elif m.settled_ts is None or m.settled_ts > looked - margin_s:
-            counts["settled_after_sweep"] += 1
-        elif series in watermarks and m.close_ts is not None and m.close_ts > watermarks[series]:
-            # A truncated or errored series resumes from its watermark.
+        elif wm is not None and m.close_ts is not None and m.close_ts > wm:
+            # The series' next sweep resumes from its watermark and takes it
+            # (tomorrow's, or a truncated or errored series' own resume).
             counts["above_watermark"] += 1
+        elif wm is None and (m.settled_ts is None or m.settled_ts > looked - margin_s):
+            counts["settled_after_sweep"] += 1
         elif ticker in listed:
             counts["tape_owed"] += 1
         else:

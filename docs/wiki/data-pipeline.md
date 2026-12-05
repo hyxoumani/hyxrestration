@@ -2501,10 +2501,14 @@ and inside its request budget; those that never traded are on no wire. The
 venue's `/markets` also filters on settlement time with no series
 (`min_settled_ts`, `max_settled_ts`, `mve_filter=exclude`; contract in
 [venues](venues.md)), so the audit walks everything that settled in a
-window, hour by hour, and flags a market of a swept series that was
-settled 10 min before the series' newest completed sweep, has no
-`trades_swept` row and no `markets` row, and closes at or below the
-series' watermark (or the series has none). `--commit` runs
+window, hour by hour, and flags a market of a swept series that has no
+`trades_swept` row and no `markets` row and closes at or below the
+series' watermark -- whenever it settled, since every later sweep asks
+from the watermark up (until 12-05 21:4xZ one that settled after the
+series' newest sweep was left to the next day's audit, and was never
+judged when that series errored or was skipped on the next run). A series
+with no watermark keeps the older test: settled 10 min before its newest
+completed sweep, which asked from its `--days` floor. `--commit` runs
 `sweep_series(refetch_from=close, refetch_to=close)` per distinct close
 time: the sweep's own repair, watermark neither read nor moved. A day of
 window is ~105 requests and one ~0.35 s read-only hold. First run 12-05

@@ -5775,7 +5775,18 @@ Format: what happened → root cause → error type → prevention tier
      "old close = purged" and the audit's markets are exactly the ones
      for which that is false; the repair now passes `purge_clamp=False`.
      **A class named "cannot be repaired" is a claim about the venue:
-     ask the venue once before shipping the class.** Rule: **a watermark over
+     ask the venue once before shipping the class.** Same evening, the
+     rule itself: `find_missed` filed a market that settled after its
+     series' newest sweep as `settled_after_sweep` ("tomorrow's") before
+     it looked at the watermark -- but under a watermark no later sweep
+     asks for it, so it was already a hole, found a day late by the next
+     audit's window and not at all when the series errored or was
+     skipped on that next run (the audit measures against the stale
+     sweep again, and the window after that starts too late). Under a
+     watermark a settled market with no row is now missed whenever it
+     settled; the settle-time test is kept for series with no watermark.
+     Rehearsed live over 14 h: 53,658 settled, 34,512 above a watermark,
+     153 `settled_after_sweep` (no-watermark series), 0 missed. Rule: **a watermark over
      a listing that filters on a state (`settled`) is sound only if rows
      enter that state in watermark order; when the venue offers the
      state's own timestamp, enumerate by that and keep the watermark for
