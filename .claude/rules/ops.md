@@ -1132,14 +1132,30 @@
 - `trades_tail`'s 3,000 is OUR cap since Data API v2, not the venue's
   (mistakes #279): a closing market that printed more than 3,000 since
   the previous run loses the rest for good under the tail alone (4 of 238
-  closings on 12-03, 2,484 prints). `poly_sweep.CLOSED_WALK` (built
-  12-05, default False) walks a closing market as well as tailing it;
-  read `tail_since.walk_extra` and `closed_partial` once it is on;
+  closings on 12-03, 2,484 prints). `poly_sweep.CLOSED_WALK` (on from
+  the 12-06 run) walks a closing market as well as tailing it; read
+  `tail_since.walk_extra` and `closed_partial`;
   `FIRST_SEEN_PAGES` (0 = off) does the same for a market with no floor.
   A market holding 3,000+ prints in `trades` holds a SAMPLE of its tape
   (19 of 21 probed tapes were longer at the venue, median x1.17, max
   x10.7): never read volume, VWAP or a trade count off one as if it were
-  the tape.
+  the tape. The by-hand repair is `python -m collector.poly_tape_backfill`
+  (plan-only without `--commit`; resumes from `data/poly_tape_backfill.
+  jsonl`; refuses under 20 GB free; never inside 04:15-09Z).
+- The poly sweep's flush is priced per FLUSH, not per row (one read of
+  every poly `trade_id`, 3-11 s), and since 2026-12-05 a batch is due at
+  100,000 staged rows or 1,000 enumerated markets (`poly_sweep.flush_due`,
+  mistakes #280) -- until then every 100 enumerated markets, 195 bursts a
+  run, 138 of them for a closed segment that fetched 9 markets in 100.
+  Read `attach_wait: N attaches` (26-46 expected) and `flush_steps_min.
+  trades` beside `held ... in total`. A trigger counted in a unit (markets,
+  series, cycles) is re-read whenever a change empties or shrinks what
+  one unit carries.
+- Before a promote, run every test that scans the repo plus every test
+  naming a touched module (43 files, ~60 s on 12-05) -- the gate stopped
+  twice in two days on a scanner outside a by-eye pre-check, 8 min each:
+  `.venv/bin/python -m pytest $(grep -lE 'rglob\(|PACKAGES = ' tests/
+  test_*.py) $(grep -lE '<module names>' tests/test_*.py) -q`.
 - Kalshi's limiter is ONE bucket per host: 600 deep, 200 a second, 50 for
   a candlesticks, batch, trades or events request AND for a `/markets`
   listing the venue has not just served, which prints no header (venues.md,

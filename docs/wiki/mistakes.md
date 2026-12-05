@@ -5678,6 +5678,39 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+280. **2026-12-05 09:00Z -- the poly sweep's flush trigger counted
+     enumerated markets through two changes that emptied what a market
+     carries** (class: #277's "name the unit the cost is charged in",
+     on our own side of the wire -- and a prediction made against a
+     comment that already refuted it). `FLUSH_MARKETS = 100` was priced
+     on 10-25 (#138) when every enumerated market brought a full tail,
+     ~74k prints a batch; its own comment says the trades dedup costs
+     one read of every Polymarket `trade_id` "per FLUSH, not per row".
+     Then the resolved skip (10-19, already live) left the closed
+     segment fetching about 9 markets in 100, and the since-walk
+     (12-05) cut an open batch to ~17k prints -- and the trigger still
+     fired every 100 enumerated markets. The 12-05 run: `197 attaches`,
+     138 of the bursts for 1,284 fetched closed markets among 13,770,
+     flush `trades` 34.7 min for 1.95M fetched prints against 34.5 for
+     5.13M the day before, 2,505.9 s held on the collector's file. The
+     02:52Z entry had registered Q4, "flush `trades` 20-30 min: the
+     dedup is mostly a per-flush scan, so it falls less than the rows
+     do" -- a hedge toward the right mechanism that still predicted a
+     fall the mechanism does not allow; the flush count had not moved.
+     Fix (`poly_sweep.flush_due`): a batch is due at 100,000 staged
+     price + trade rows or 1,000 enumerated markets. Measured first on
+     the Sat slot: the anti-join at 500 markets / 415k staged rows 3.3 s
+     and at 1,000 / 778k 3.3 s. Found only because the prediction was
+     written down with a number. Rule: **a batch trigger counted in a
+     unit is a claim about what one unit carries; re-read it in the
+     change that empties the unit. And when predicting a cost, find the
+     sentence in the code that already says what it scales with.**
+     Also this pass: the promote's gate stopped on
+     `test_every_sidecar_constant_is_redirected` (the new backfill
+     tool's `LEDGER`), the second gate stop in two days from a
+     repo-scanning test my by-eye pre-check did not run -- the
+     pre-check is now the scanners plus the module-named files, by
+     command (ops.md).
 279. **2026-12-05 03:00Z -- the tail's 3,000-print cap outlived the
      server that imposed it, as a default argument** (class: a limit
      inherited from a retired constraint -- #154's migration kept the
@@ -5711,7 +5744,10 @@ Format: what happened → root cause → error type → prevention tier
      cap gets a walk of its own under `FIRST_SEEN_PAGES` (0 = off;
      rehearsed at 50 on 65 markets: 92,532 prints -> 754,669, three
      markets equal to the venue's whole tape). Nothing is lost for good,
-     so what is behind is a backfill, queued behind the disk. Rule: **when a migration
+     so what is behind is a backfill, queued behind the disk
+     (`CLOSED_WALK` on and the backfill tool built 12-05 09Z,
+     `collector/poly_tape_backfill.py`; the run itself still waits on
+     the disk). Rule: **when a migration
      removes the reason for a limit, the limit is deleted or re-derived
      in the same change; "now ours" is a decision that needs a number.
      And read an aggregate's MAXIMUM against the constants in the code

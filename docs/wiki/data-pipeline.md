@@ -795,6 +795,9 @@ as unreadable; neither is a zero. First live read 2026-10-28 08:50Z:
   collector's file 8544.8s on the 10-25 run, worst 670.8s, one collector
   cycle skipped). Read the next done line's `flush_min` and `held N for
   Xs` against 166.8 min / 775 / 8544.8s; the QA budget stays 8.0h.
+  **Since 2026-12-05 the trigger is rows, not enumerated markets**
+  (`FLUSH_ROWS` 100,000 or `FLUSH_MARKETS` 1,000, mistakes #280; see
+  "When a batch becomes a burst" below).
 - `hyxlab-breadth.timer` (5 min, offset to :02,:07,... so it does not
   contend with the collector for `data/writer.lock` on the same minute):
   `collector.breadth --once` — one paginated `/markets?status=open` pass
@@ -2364,7 +2367,7 @@ the tail's own fetch -- the weekly rotation absorbs it, uncounted.
 `segments.open.trades` now counts prints FETCHED by walks and rotation
 tails.
 
-**The closed segment and the 3,000 cap (`CLOSED_WALK`, built 12-05, OFF).**
+**The closed segment and the 3,000 cap (`CLOSED_WALK`, built 12-05, ON from the 12-06 run).**
 `trades_tail`'s 3,000 has been this client's own cap since v2 (the venue
 pages past it: 4,350 prints of one market read in 5 pages, 8,146 in a
 merged walk), and it binds on closing days -- the one fetch a closing
@@ -2390,8 +2393,9 @@ the joined arm 3,020 with 0 missing and 0 foreign; audit 0 missed of
 than the cutoff -- the rest of the walk's last page, real prints from below
 the tail's 3,000. Left off for the 12-05 run on purpose: the open
 segment's predictions (status.md) are registered against the code as
-promoted, and nothing is lost for good meanwhile. Turn it on after that
-done line is read.
+promoted, and nothing is lost for good meanwhile. Turned on 12-05 after
+that done line read clean (next paragraph but two); predictions C1-C2 for
+its first run are in status.md's 12-05 09:30Z entry.
 
 **A market with no floor (`FIRST_SEEN_PAGES`, 0 = off).** A first-seen
 market whose tail comes back at `TAIL_CAP` is walked from the top of its
@@ -2421,3 +2425,47 @@ one is ~50k requests and an unknown 1-5 GB: disk first); and
 `polymarket.TAIL_PAGE` stays 500 because that module is in the stream
 daemon's import closure (it moves with a promote that restarts the stream
 anyway).
+
+**The since-walk's first production run (12-05, done line 08:46:27Z).**
+`tail_since`: 271 batches in 300 requests, 300,000 prints, 0 fallbacks, 0
+foreign rows, `audit_missed` 0 of 14,621 prints on 842 rotation-day
+markets. Open segment 125.8 min and 981,094 prints fetched (191.4 min and
+4.39M on 12-04); `elapsed_min` 267.2 (313.5). What did NOT move: flush
+`trades` 34.7 min (34.5) -- see the next paragraph.
+
+**When a batch becomes a burst (`flush_due`, 12-05; mistakes #280).** The
+trades dedup reads every Polymarket `trade_id` once per flush whatever
+the batch holds (#138; re-measured 12-05 on the Sat slot: 3.3 s at 500
+markets / 415,480 staged rows and 3.3 s at 1,000 / 777,709). The trigger
+was 100 ENUMERATED markets, so the 12-05 run flushed 195 times -- 138 of
+them in a closed segment that fetches 1,284 of 13,770 markets, the rest
+resolved skips with a Gamma row and nothing else -- and held the
+collector's file 2,505.9 s. A batch is now due at `FLUSH_ROWS` = 100,000
+staged price + trade rows (the batch the 100-market trigger was priced at
+when every market brought a full tail) or `FLUSH_MARKETS` = 1,000
+enumerated markets (the bound on skipped markets' bookkeeping rows and on
+the fetching a kill loses, ~22 min of a quiet open segment). Read the
+next done line's `attach_wait: N attaches` (predicted 26-46),
+`flush_steps_min.trades` (3-8 min) and `held ... in total` (350-800 s).
+
+**The tape backfill (`collector/poly_tape_backfill.py`, built 12-05, by
+hand, NOT yet run).** Counts the population on the newest backup slot
+(`--min-prints/--max-prints`, default exactly 3,000: 4,297 markets on the
+12-05 slot; 1,721 more at 3,001-6,000), walks each tape from the top
+with nothing held (`trades_since([cond], 0)`, 1,000 a page, `--max-pages`
+50, 0.25 s between requests), lands 20 markets to a `writer_burst`
+through `insert_trades`' id-scoped dedup and ledgers each walk in
+`data/poly_tape_backfill.jsonl` (how it ended, requests, prints served,
+prints inserted) -- after the burst, so a kill re-walks and never skips.
+A re-run skips a tape that reached its end, and one cut by the page bound
+unless `--max-pages` is higher now; a walk the venue stopped keeps its
+prints and is walked again. It stops with exit 75 under `--min-free-gb`
+(20), after three stopped or failed walks in a row, or when a second copy
+holds `data/poly_tape_backfill.instance.lock`. Rehearsal on six capped
+markets in a scratch archive: 29 requests, 28 s, 6 of 6 tapes ended in
+4-7 pages, each longer than the archive's copy (+141 to +3,249 prints,
+x1.05-x2.08), each insert equal to the venue's count less the archived
+3,000, and the archived 3,000 the newest end of the tape every time. For
+the 4,297: ~21k requests, ~5.6 h, ~5M prints. Run it outside the poly
+sweep's hours, from a transient unit in the stable worktree (the command
+is in the module docstring), when the disk has room.
