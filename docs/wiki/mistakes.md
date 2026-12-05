@@ -5678,6 +5678,44 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+281. **2026-12-05 14:45Z -- `first ENOSPC in 0.6 d at the window's
+     largest dip (10 GB)` for a day, and the 10 GB was a rise** (class:
+     #214 again, one threshold down -- a fix that borrowed another
+     clause's constant instead of stating its own definition). #214
+     taught `health.sample_dips` that a sample taken before a cleanup, in
+     the cleanup's clock hour, is not a dip; it decided "cleanup" with
+     the PACE's reset rule, a rise past max(10%, 50 GB). That rule's
+     50 GB floor is from #204 and answers a different question (may
+     older samples vote on the burn; a sibling's spill lifting must not
+     reset it). On 12-05 00:50:40Z -> 00:55:29Z free space rose 26.03 ->
+     35.93 GB (unattributed, not ours); 9.9 GB is under the floor, so the
+     eleven samples of the 00Z hour before it were each "a dip" of up to
+     10.0 GB under a ceiling taken after them. The largest fall-and-
+     return in those 24 h was 1.5 GB. From 00:55Z the digest's ENOSPC
+     date stood ~10 h early (at ~1 GB/h), on the one day the date was
+     the line's point: five status entries quoted `first ENOSPC in
+     0.7-0.8 d ... (10 GB)`, the standing user item among them, and the
+     ops rule says to quote exactly that clause. Found by tabulating the
+     raw 5-min series to look for the dip and finding none. Fix: a dip
+     returns only to a level it had been at -- when the hour's ceiling
+     was taken after the sample, the sample is measured against the
+     LOWER of that ceiling and the level before it (previous hour's
+     ceiling, this hour's earlier samples). No threshold. Replayed on
+     the live series: `first ENOSPC in 0.9 d at the window's largest dip
+     (3 GB)` (the 3 GB is burn since the previous hour's ceiling, the
+     early side, kept). Tests from the night's 38 real samples with a
+     naive-reading vacuity guard, a fall-and-return of the same size,
+     one straddling the hour, a two-hour spill charged once at its
+     onset; 7 of 7 landed mutants (an eighth was equivalent and the dead
+     `max(0, ...)` it exposed is gone). Blind side, written in the
+     docstring: a spill whose onset is before the read's first sample
+     reads as no dip when it lifts. Rule: **when a fix needs to tell two
+     shapes apart, write the definition of the shape ("a level that comes
+     back comes back to where it was") and test that; a threshold taken
+     from a neighbouring clause carries the neighbour's reasons, and its
+     blind band is wherever those reasons do not apply. And before
+     quoting an instrument's most alarming clause for a day, open the
+     series under it once.**
 280. **2026-12-05 09:00Z -- the poly sweep's flush trigger counted
      enumerated markets through two changes that emptied what a market
      carries** (class: #277's "name the unit the cost is charged in",

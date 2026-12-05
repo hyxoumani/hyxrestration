@@ -2562,6 +2562,85 @@ def test_cap_kills_leave_the_global_half_of_the_line_unchanged():
     assert mixed.startswith(head + " (+1 kill(s)")
 
 
+def _naive_dips(samples: list[tuple[float, int]]) -> list[int]:
+    """Each sample under its own clock hour's ceiling, whenever taken."""
+    ceil: dict[int, int] = {}
+    for ts, free in samples:
+        ceil[int(ts) // 3600] = max(ceil.get(int(ts) // 3600, 0), free)
+    return [ceil[int(ts) // 3600] - free for ts, free in samples]
+
+
+# 2026-12-04 22:55Z .. 12-05 02:00Z as the collector sampled it (epoch s, GB):
+# ~1.4 GB/h of burn and one unattributed +9.9 GB rise at 00:50:40Z -> 00:55:29Z.
+_RISE_1205 = [
+    (1796424926, 29.01), (1796425231, 28.90), (1796425536, 28.78), (1796425824, 28.66),
+    (1796426132, 28.53), (1796426436, 28.41), (1796426731, 28.29), (1796427031, 28.16),
+    (1796427331, 28.04), (1796427631, 27.91), (1796427931, 27.79), (1796428231, 27.69),
+    (1796428531, 27.58), (1796428831, 27.46), (1796429137, 27.33), (1796429431, 27.18),
+    (1796429731, 27.05), (1796430031, 26.91), (1796430331, 26.78), (1796430631, 26.55),
+    (1796430924, 26.37), (1796431224, 26.13), (1796431524, 25.89), (1796431840, 26.03),
+    (1796432129, 35.93), (1796432429, 36.19), (1796432745, 35.68), (1796433034, 35.48),
+    (1796433334, 35.27), (1796433624, 35.58), (1796433924, 35.35), (1796434224, 35.59),
+    (1796434524, 35.26), (1796434824, 35.00), (1796435124, 34.74), (1796435424, 35.02),
+    (1796435724, 34.72), (1796436024, 34.85),
+]  # fmt: skip
+
+
+def test_a_rise_under_the_pace_reset_is_not_a_dip_either() -> None:
+    """mistakes #281: `first ENOSPC in 0.6 d at the window's largest dip
+    (10 GB)` for a day, on a disk a day from full. The 10 GB was a rise of
+    9.9 GB at 26 GB free -- under the 50 GB floor of the reset rule #214's
+    fix borrowed -- seen from the eleven samples of its clock hour that
+    preceded it. Nothing fell and came back."""
+    samples = [(t, int(g * 1e9)) for t, g in _RISE_1205]
+    pace = health.fs_pace(samples)
+    # The pace's own rule is unchanged: this rise does not reset the burn.
+    assert pace.reset_b is None
+    # Vacuity guard: against its own hour's ceiling the rise IS a 10 GB dip.
+    assert 9.5e9 < max(_naive_dips(samples)) < 10.5e9
+    # What is left is the burn since the previous hour's ceiling.
+    assert pace.dip_max_b / 1e9 < 3.2
+    # The other arm: the same level reached by falling 9.9 GB and coming
+    # back is a dip, measured from the level it left.
+    there = [(t, int((g + 9.9 if t < 1796431500 else g) * 1e9)) for t, g in _RISE_1205]
+    assert 9.5e9 < max(health.sample_dips(there)) < 11.5e9
+    # ... and so is one that straddles the hour: the ceiling it returns to
+    # is taken after the dipped samples, the level it left an hour before.
+    t0 = 1796425200
+    assert t0 % 3600 == 0
+    gb = [30.0] * 11 + [30.0, 20.0, 20.0, 20.0, 30.0] + [30.0] * 8
+    gb[11], gb[12] = 20.0, 20.0  # down from 23:55 through 00:10, back at 00:15
+    straddle = [(t0 + 300 * i, int(g * 1e9)) for i, g in enumerate(gb)]
+    assert health.sample_dips(straddle)[10:16] == [0] + [10_000_000_000] * 4 + [0]
+
+
+def test_a_spill_measured_at_its_onset_is_not_measured_again_when_it_lifts() -> None:
+    """A level that fell in one hour and returns in a later one is charged
+    where the ceiling precedes the sample -- once, at its true depth."""
+    t0 = 1796425200
+    gb = [30.0] * 6 + [20.0] * 24 + [30.0] * 6  # down at :30, up two hours later
+    dips = health.sample_dips([(t0 + 300 * i, int(g * 1e9)) for i, g in enumerate(gb)])
+    assert max(dips) == 10_000_000_000
+    assert dips[6:12] == [10_000_000_000] * 6 and not any(dips[12:])
+
+
+def test_a_dip_returns_to_the_level_seen_before_it_in_its_own_hour() -> None:
+    """The level before a sample is also this hour's earlier samples: in the
+    read's first hour there is no previous ceiling, and after a rise the
+    previous hour's is the wrong, lower one."""
+    t0 = 1796425200
+    first = [(t0 + 300 * i, int(g * 1e9)) for i, g in enumerate([30.0, 20.0, 31.0])]
+    assert health.sample_dips(first) == [0, 10_000_000_000, 0]
+    after_rise = [30.0] * 12 + [40.0, 35.0, 41.0]
+    dips = health.sample_dips([(t0 + 300 * i, int(g * 1e9)) for i, g in enumerate(after_rise)])
+    assert dips[12:] == [0, 5_000_000_000, 0]
+    # And it returns no further than it does: a level that comes back to 28
+    # was not 30 deep because the hour before had been.
+    burn = [30.0] * 12 + [28.0, 25.0, 28.5]
+    dips = health.sample_dips([(t0 + 300 * i, int(g * 1e9)) for i, g in enumerate(burn)])
+    assert dips[12:] == [500_000_000, 3_500_000_000, 0]
+
+
 def test_a_sample_taken_before_a_cleanup_is_not_a_dip() -> None:
     """mistakes #214: `first ENOSPC NOW at the window's largest dip (105 GB)`
     with 103 GB free. The 105 GB was the user's cleanup, seen from the
@@ -2585,9 +2664,8 @@ def test_a_sample_taken_before_a_cleanup_is_not_a_dip() -> None:
     p = dataclasses.replace(pace, burn_b_per_day=74e9)
     line = health.host_fs_line(fs, None, p)
     assert "first ENOSPC in 1." in line and "NOW" not in line
-    # Vacuity guard: with the deletion rule out of reach the cleanup IS the dip.
-    old = health.sample_dips(samples, reset_frac=10.0, reset_floor_b=10**15)
-    assert max(old) > 100e9
+    # Vacuity guard: against its own hour's ceiling the cleanup IS the dip.
+    assert max(_naive_dips(samples)) > 100e9
     # A real dip of the same size is still a dip: the level was there BEFORE.
     back = [(t, f - (80_000_000_000 if i in (20, 21) else 0)) for i, (t, f) in enumerate(samples)]
     assert health.fs_pace(back).dip_max_b >= 80e9

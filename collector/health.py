@@ -4903,25 +4903,33 @@ def hourly_ceilings(samples: list[tuple[float, int]]) -> list[tuple[float, int]]
     return [ceils[h] for h in sorted(ceils)]
 
 
-def sample_dips(
-    samples: list[tuple[float, int]],
-    reset_frac: float = DISK_RISE_RESET_FRAC,
-    reset_floor_b: int = FS_PACE_RESET_FLOOR_B,
-) -> list[int]:
-    """How far each sample sat under its own clock hour's ceiling, one per
-    sample in order -- EXCEPT under a ceiling that is a deletion. Pure.
+def sample_dips(samples: list[tuple[float, int]]) -> list[int]:
+    """How far each sample sat under the level it CAME BACK to, one per
+    sample in order: its clock hour's ceiling, or -- when that ceiling was
+    taken after the sample -- the lower of it and the level seen before the
+    sample (the previous hour's ceiling, this hour's earlier samples). Pure.
 
-    A dip is a level that comes back; a sample taken BEFORE a cleanup in the
-    hour the cleanup landed is under that hour's ceiling by the whole cleanup
-    and nothing came back. Measured 2026-11-19: 34.7 GB at 00:10Z, 139 GB from
-    00:20Z (the user freed 104 GB), and the line printed `first ENOSPC NOW at
-    the window's largest dip (105 GB)` with 103 GB free and a real largest
-    dip of ~10 GB (mistakes #214). So when the hour's ceiling was taken AFTER
-    the sample and stands above everything seen up to the sample (the
-    previous hour's ceiling, this hour's earlier samples) by more than the
-    pace's own reset rule, the sample is measured against that earlier level
-    instead. Same rule, same blind side: a spill of 50 GB+ that sat under a
-    whole clock hour and then lifts reads as a deletion in both clauses."""
+    A dip is a level that comes back, and it comes back only as far as it
+    had been. A sample taken BEFORE a rise in the hour the rise landed is
+    under that hour's ceiling by the whole rise and nothing came back.
+    Measured 2026-11-19: 34.7 GB at 00:10Z, 139 GB from 00:20Z (the user
+    freed 104 GB), and the line printed `first ENOSPC NOW at the window's
+    largest dip (105 GB)` with 103 GB free (mistakes #214). That fix excused
+    only a rise past the pace's reset rule -- max(10%, 50 GB) -- and on
+    2026-12-05 a +9.9 GB rise at 26 GB free (00:50:40Z -> 00:55:29Z,
+    unattributed) was under it: for 24 h the line read `first ENOSPC in
+    0.6 d at the window's largest dip (10 GB)` over a series whose largest
+    fall-and-return was 1.5 GB, ten hours early on a disk with a day left
+    (mistakes #281). The reset rule answers a different question -- whether
+    older samples may vote on the BURN -- and its 50 GB floor exists so a
+    sibling's spill lifting is not a deletion there; a dip needs no
+    threshold, only a level to return to.
+
+    Blind side: a spill whose ONSET is outside the samples reads as no dip
+    when it lifts. One that begins inside them is measured at its onset,
+    where the ceiling precedes the sample. And a sample is still charged
+    the burn since the previous hour's ceiling (up to two hours of it):
+    the early side, kept."""
     ceils: dict[int, tuple[float, int]] = {}
     for ts, free in samples:
         h = int(ts) // 3600
@@ -4934,10 +4942,9 @@ def sample_dips(
         run = free if seen is None or seen[0] != h else max(seen[1], free)
         seen = (h, run)
         ceil_ts, ceil = ceils[h]
-        prior = max(run, ceils[h - 1][1]) if h - 1 in ceils else run
-        if ceil_ts > ts and ceil - prior > max(reset_frac * prior, reset_floor_b):
-            ceil = prior
-        out.append(max(0, ceil - free))
+        if ceil_ts > ts:
+            ceil = min(ceil, max(run, ceils[h - 1][1]) if h - 1 in ceils else run)
+        out.append(ceil - free)  # never negative: both levels include the sample
     return out
 
 
@@ -4960,7 +4967,7 @@ def fs_pace(
     fl: dict = {}
     if samples:
         floor_ts, floor_b = min(samples, key=lambda c: c[1])
-        dips = sample_dips(samples, reset_frac, reset_floor_b)
+        dips = sample_dips(samples)
         fl = {
             "floor_b": floor_b,
             "floor_ts": floor_ts,

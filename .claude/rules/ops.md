@@ -866,7 +866,12 @@
   (mistakes #204). A sample taken before a cleanup in the
   cleanup's own clock hour is not a dip (`health.sample_dips`; until
   2026-11-19 it printed `first ENOSPC NOW ... (105 GB)` at 103 GB free,
-  mistakes #214).
+  mistakes #214). Since 2026-12-05 that holds for a rise of ANY size: a
+  dip is measured to the level the disk had been at before it, so a
+  +9.9 GB rise at 26 GB free no longer reads `largest dip (10 GB)` for
+  the next 24 h (mistakes #281). The clause still carries up to two
+  hours of plain burn as "dip"; a largest dip near the hourly burn is no
+  dip at all -- tabulate `fs_free_b=` by the hour before quoting it.
 - A retention window's plateau is the PRUNER's comparison, not its
   constant: `RawFrameWriter.prune` drops `name < today - RETAIN_DAYS`, so
   with 14 it holds 15 day directories (14 closed + the running day) and
