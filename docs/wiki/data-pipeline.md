@@ -2301,3 +2301,64 @@ Not taken: an in-run retry of a 500 page in `trades_tail` -- it would
 recover the tail the same day, but `collector/venues/polymarket.py` is in
 the stream daemon's import closure, so it rides the next promote that
 restarts the stream for its own reason.
+
+## Polymarket trade tail: the since-walk (2026-12-05)
+
+Until 2026-12-05 every fetched market's tail was read from offset 0 every
+day. On 12-04 the open segment fetched 4,390,886 prints in ~11,700 requests
+(191.4 min) and the whole run inserted 823,004; on a 150-market sample a
+market had median 1 and mean 22 prints newer than 24 h, so ~3% of what the
+open segment fetched was new (mistakes #278). Since the 12-05 promote an
+OPEN market a prior run fetched is walked only SINCE that run:
+
+```
+enumeration -> tail plan (one read of poly_market_stats + poly_tail_stops)
+  open market, per `poly_sweep.tail_mode`:
+    since          -> batches of <= 20 sharing a floor -> ONE merged request
+                      `condition=c1,...,c20&limit=1000`, paged newest-first
+                      until a page holds a print older than floor - 1 h
+                      (`collector.venues.polymarket_tail.trades_since`)
+    full_rotation  -> walked in its batch AND its full tail (1 day in 7,
+                      crc32 of the id): the absorber and the run's audit
+    full_owed      -> full tail: a tail stop at/after its floor (hole BELOW
+                      the newest print; keeps `qa_poly_tail_absorbed` true)
+    full_new       -> full tail: no run in 4 days fetched it
+    full_resolved  -> full tail: listed open, archived resolved
+  closed market    -> full tail, as before (its fetch is its last)
+  a walk that ends `stopped` / `deep` -> every member's own full tail
+```
+
+The **floor** is the START of the newest run that fetched the market
+(`poly_market_stats.ts`, written only when the fetch did not raise). The
+premise -- no print older than a run's start first appears after that run
+fetched -- was measured on two backup slots (`hyxlab.Thu`/`Fri`, 12-03 and
+12-04 03:30Z): the 12-03 run added 98,542 prints to the 5,307 open markets
+both runs fetched and none was older than the 12-02 run's start (1,260,775
+prints of the 30 days before it, the same count in both slots). The 1 h
+margin is on top of that. The merged feed itself was probed on three
+batches of 20 (top / mid / low rank): non-increasing timestamps, no foreign
+rows, full pages under the cursor, and over 48 h the 20 single tails'
+prints exactly (3,982 vs 3,983, the extra one landed between the fetches).
+
+Rehearsal 12-05 02:26-02:36Z, 214 open markets (the top 10 and every 28th),
+no prices: arm A the promoted code into a scratch archive (453 requests,
+176,273 prints, 314 s); arm B the new code on a copy rolled back 24 h
+(trades at or after X deleted, stats restamped X, 3 markets owed a tail,
+3 never fetched): 83 requests (13 merged walks for 208 markets, 70 for the
+28 full tails), 143 s, and `trades` IDENTICAL on every print
+older than A's start less 10 min -- 176,249 rows in each, 0 in either
+alone -- with the audit at 0 missed of 896 on 22 rotation markets.
+
+Read on the done line: `tail_since` = `markets` by mode, `batches`,
+`requests`, `prints`, `fallback_stopped/_deep/_markets`, `foreign_rows`,
+`audit_markets/_prints/_missed`. `audit_missed` > 0 is the alarm (the
+merged walk returned fewer prints than the tail inside its own window):
+`SINCE_WALK = False` restores the full tail everywhere. What the audit
+cannot see is a print the feed served later than the margin and outside
+the tail's own fetch -- the weekly rotation absorbs it, uncounted.
+`segments.open.trades` now counts prints FETCHED by walks and rotation
+tails. Not done: the closed-fetched segment (966 markets, 81.5 min on
+12-04) still takes full tails though most have a floor; and
+`polymarket.TAIL_PAGE` stays 500 because that module is in the stream
+daemon's import closure (it moves with a promote that restarts the stream
+anyway).

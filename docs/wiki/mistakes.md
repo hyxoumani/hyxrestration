@@ -5678,6 +5678,42 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+278. **2026-12-05 02:40Z -- the poly sweep fetched every open market's
+     whole trade tail every day to insert the ~3% of it that was new**
+     (class: #277's, asked of the other sweep -- and an ABSORBER read as
+     a reason, where it was only a use). `poly_sweep._fetch_market` read
+     each tail `from offset 0` since v1; the 12-04 done line's open
+     segment is 4,390,886 prints fetched in ~11,700 requests and 191.4
+     min, and a 150-market sample put a market's prints newer than 24 h
+     at median 1, mean 22. Two sentences kept it there. `TAIL_PAGE`'s
+     comment: "kept at v1's 500 so a tail costs the same request count
+     the sweep's 420-463 min band was measured on" -- a budget preserving
+     the cost it was fitted to, in so many words. And the client's
+     ledger: "the daily re-sweep is the absorber" of the ~80 tails a run
+     that stop early -- true, measured (#81), and it made the full
+     refetch look load-bearing for 5,700 markets when it is load-bearing
+     for the tens that stopped. Fix (`collector/poly_sweep.py` `TailPlan`,
+     `collector/venues/polymarket_tail.py`): an open market a prior run
+     fetched is walked since that run's START less an hour, 20 markets
+     to one merged request; a market owing a tail, never fetched or
+     archived resolved keeps the full tail, as does the closed segment;
+     every market takes the full tail one day in seven, and that day it
+     is walked as well and the two are compared (`audit_missed`). The
+     premise was measured before the build, on two backup slots: of
+     98,542 prints the 12-03 run added to 5,307 open markets, none was
+     older than the 12-02 run's start. Proved by a two-arm rehearsal on
+     214 markets: 453 requests against 83, `trades` identical (176,249
+     rows each, 0 in either alone). 22 tests, 27 of 27 landed mutants.
+     Rule: **when a redundant pass is defended by what it absorbs, count
+     the absorbed -- then give the absorbed their own path and the rest
+     the cheap one. And a cutoff is a claim about how late the source
+     can be: measure the lateness on two snapshots before building on
+     it.** Caught before the promote, not after: the walk was first
+     written into `collector/venues/polymarket.py`, which the stream
+     daemon imports -- `scripts/daemon_imports.py intersect` named it and
+     the promote would have restarted a 59 h stream run for a function
+     only the sweep calls. It moved to its own module. A venue-client
+     change for a batch unit goes where the daemons do not import.
 277. **2026-12-04 20:20Z -- the sweep's `0.50 s per market` was a fact
     about OUR request shape, and five months of budgets treated it as a
     fact about the venue** (class: #90's unmeasured cause, on a cost --

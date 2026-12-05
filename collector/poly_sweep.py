@@ -25,6 +25,7 @@ import fcntl
 import json
 import sys
 import time
+import zlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
@@ -36,6 +37,7 @@ from collector.netwait import OutagePause
 from collector.stmtcost import StatementCost
 from collector.sweep import ABORT_CONSEC_DISK_FULL, is_disk_full, wait_for_space
 from collector.venues import polymarket as poly
+from collector.venues import polymarket_tail as polytail
 from hyxlab.diskfloor import refuse_below_floor
 from hyxlab.lockid import instance_lock_or_reason, note_holder
 from hyxlab.store import (
@@ -428,10 +430,231 @@ def eta_minutes(done: int, total: int, elapsed_s: float, window_s: float) -> tup
     return mean, window
 
 
-def _fetch_market(sess, m, cond, pair, watermarks, now, batch) -> None:
-    """The two paced fetches for one market: each token's price history from
-    its watermark (chunked; the API rejects spans over ~30d) and the trade
-    tail from offset 0, with the tail stops the client recorded."""
+#: The since-walk (2026-12-05). Until then every fetched market's trade tail
+#: was read from offset 0 every day: on 12-04 the open segment fetched
+#: 4,390,886 prints in ~11,700 requests to insert the day's new ones, ~3% of
+#: them (a sample of 150: median 1 new print a market a day, mean 22). An OPEN
+#: market a prior run fetched now gets only the prints since that run, 20
+#: markets to a request (`polytail.trades_since`). False restores the full tail
+#: for every market.
+SINCE_WALK = True
+#: Seconds the walk reaches back past the START of the run that last fetched
+#: the market. That start is already a margin -- the market's own fetch came
+#: at least the ~4 min enumeration later -- and it was enough: on two backup
+#: slots (12-03 and 12-04 03:30Z) the 12-03 run added 98,542 prints to 5,307
+#: open markets fetched by both runs and NOT ONE was older than the 12-02
+#: run's start (1,260,775 prints of the 30 days before it, identical counts
+#: in both slots). The hour on top is for a venue whose feed lags more on
+#: some other day; it costs ~2% of the walked rows.
+SINCE_MARGIN_S = 3600
+#: `poly_market_stats` rows this far back name the run that last fetched a
+#: market. A market no run of the last four days fetched takes the full tail.
+SINCE_LOOKBACK_DAYS = 4
+#: Pages one merged walk may take before the batch falls back to single
+#: tails: 30,000 prints for 20 markets, against ~440 on an ordinary day.
+SINCE_MAX_PAGES = 30
+#: Every open market still takes its FULL tail one day in this many, by a
+#: hash of its id: the absorber for whatever the walk's premise misses (a
+#: print the feed served later than the margin), bounded at a week, and the
+#: run's audit -- that day the market is walked AND tailed, and the tail's
+#: prints inside the walked window are counted against the walk's.
+FULL_TAIL_EVERY_DAYS = 7
+#: The audit compares prints older than this before the walk: the tail is
+#: fetched after the walk, and a print lands in the feed up to minutes late.
+AUDIT_SETTLE_S = 600
+
+TAIL_MODES = ("since", "full_rotation", "full_new", "full_owed", "full_resolved")
+
+
+def tail_mode(cond: str, floor, last_stop, resolved: set[str], day: int) -> str:
+    """How one OPEN market's tail is fetched this run.
+
+    `floor` is the start of the newest run that fetched the market
+    (`poly_market_stats.ts`, written only for a market whose fetch did not
+    raise), `last_stop` its newest `poly_tail_stops` row. The walk's premise
+    is "the archive holds this market's tape up to `floor`", and each full
+    mode is a way that premise is not established:
+
+    * `full_new`: no run inside the lookback fetched it.
+    * `full_owed`: a tail stopped early at or after `floor` -- the hole sits
+      BELOW the newest archived print and a walk from the floor would never
+      refill it. The full tail is the absorber `qa.qa_poly_tail_absorbed`
+      checks: its re-visit oracle reads the stats row after a stop as "a run
+      that fetched the whole tail", so that run must be one.
+    * `full_resolved`: listed open, archived as resolved -- its last stats
+      row may be the skip branch's, which fetched nothing.
+    * `full_rotation`: its day of `FULL_TAIL_EVERY_DAYS`.
+    """
+    if floor is None:
+        return "full_new"
+    if last_stop is not None and last_stop >= floor:
+        return "full_owed"
+    if cond in resolved:
+        return "full_resolved"
+    if zlib.crc32(cond.encode()) % FULL_TAIL_EVERY_DAYS == day % FULL_TAIL_EVERY_DAYS:
+        return "full_rotation"
+    return "since"
+
+
+def tail_floors(store, now: datetime) -> tuple[dict, dict]:
+    """`(market -> start of the newest run that fetched it, market -> newest
+    tail stop)`, or two empty maps with a line when the archive cannot answer
+    -- every market then takes the full tail, slow and lossless."""
+    conn = getattr(store, "conn", None)
+    if conn is None:
+        return {}, {}
+    since = now.astimezone(UTC).replace(tzinfo=None) - timedelta(days=SINCE_LOOKBACK_DAYS)
+    try:
+        floors = dict(
+            conn.execute(
+                "SELECT market_id, max(ts) FROM poly_market_stats WHERE ts > ? GROUP BY 1",
+                [since],
+            ).fetchall()
+        )
+        stops = dict(
+            conn.execute(
+                "SELECT market_id, max(stopped_at) FROM poly_tail_stops"
+                " WHERE stopped_at > ? GROUP BY 1",
+                [since],
+            ).fetchall()
+        )
+    except duckdb.Error as exc:
+        print(f"[poly] tail floors unreadable, full tail for every market: {exc}", flush=True)
+        return {}, {}
+    return floors, stops
+
+
+class TailPlan:
+    """Which open markets are walked since their last fetch, in which merged
+    batch, and the run's count of what that did.
+
+    Batches are built up front, in loop order, from markets that share a
+    floor (nearly all share yesterday's run start), so a batch's cutoff is
+    every member's own. A batch is walked when the loop reaches its first
+    member, inside that market's fetch -- so the outage pause covers it --
+    and its rows wait, as store rows keyed by market, for the others. A walk
+    that did not reach its cutoff (`stopped`, `deep`) sends every member to
+    its own full tail. A market outside the plan (the closed segment, or a
+    plan built with no floors) takes the full tail, as before 2026-12-05.
+    """
+
+    def __init__(self, conds, floors, stops, resolved, now: datetime) -> None:
+        self.modes: dict[str, str] = {}
+        self.batch_of: dict[str, int] = {}
+        self.batches: list[tuple[int, list[str]]] = []
+        self.rows: dict[int, dict[str, list[tuple]] | None] = {}
+        self.walked_at: dict[int, float] = {}
+        self.counts: dict[str, int] = dict.fromkeys(
+            (
+                "batches",
+                "requests",
+                "prints",
+                "fallback_stopped",
+                "fallback_deep",
+                "fallback_markets",
+                "foreign_rows",
+                "audit_markets",
+                "audit_prints",
+                "audit_missed",
+            ),
+            0,
+        )
+        day = now.astimezone(UTC).toordinal()
+        filling: dict[object, int] = {}
+        for cond in conds:
+            if not cond or cond in self.modes:
+                continue
+            floor = floors.get(cond) if SINCE_WALK else None
+            mode = tail_mode(cond, floor, stops.get(cond), resolved, day)
+            self.modes[cond] = mode
+            if mode not in ("since", "full_rotation"):
+                continue
+            b = filling.get(floor)
+            if b is None or len(self.batches[b][1]) >= polytail.SINCE_BATCH:
+                cutoff = int(floor.replace(tzinfo=UTC).timestamp()) - SINCE_MARGIN_S
+                self.batches.append((cutoff, []))
+                b = filling[floor] = len(self.batches) - 1
+            self.batches[b][1].append(cond)
+            self.batch_of[cond] = b
+
+    def _walk(self, sess, b: int) -> None:
+        cutoff, conds = self.batches[b]
+        t_walk = time.time()
+        raw, how, n_req = polytail.trades_since(
+            conds, cutoff, session=sess, max_pages=SINCE_MAX_PAGES
+        )
+        time.sleep(REQUEST_PAUSE_S)
+        c = self.counts
+        c["batches"] += 1
+        c["requests"] += n_req
+        if how not in ("cutoff", "end"):
+            c[f"fallback_{how}"] += 1
+            c["fallback_markets"] += len(conds)
+            self.rows[b] = None
+            return
+        by: dict[str, list[tuple]] = {cond: [] for cond in conds}
+        for t in raw:
+            mine = by.get(t.get("condition_id") or "")
+            if mine is None:
+                c["foreign_rows"] += 1
+            else:
+                mine.append(poly.poly_trade_row(t))
+        c["prints"] += len(raw)
+        self.rows[b] = by
+        self.walked_at[b] = t_walk
+
+    def _audit(self, b: int, cond: str, walked: list[tuple], full: list[tuple]) -> None:
+        lo = datetime.fromtimestamp(self.batches[b][0], tz=UTC)
+        hi = datetime.fromtimestamp(self.walked_at[b] - AUDIT_SETTLE_S, tz=UTC)
+        have = {r[2] for r in walked}
+        window = [r for r in full if lo <= r[3] < hi]
+        missed = sum(1 for r in window if r[2] not in have)
+        c = self.counts
+        c["audit_markets"] += 1
+        c["audit_prints"] += len(window)
+        c["audit_missed"] += missed
+        if missed:
+            print(
+                f"[poly] since-walk AUDIT: {cond[:16]} full tail holds {missed} of {len(window)}"
+                " print(s) inside the walked window that the merged walk did not return",
+                flush=True,
+            )
+
+    def tail(self, sess, cond: str) -> list[tuple]:
+        """This market's trade rows for the run: the walk's, or the full
+        tail's (plus, on its rotation day, whatever the walk held past the
+        tail's 3,000)."""
+        mode = self.modes.get(cond, "full_new")
+        b = self.batch_of.get(cond)
+        walked: list[tuple] | None = None
+        if b is not None:
+            if b not in self.rows:
+                self._walk(sess, b)
+            got = self.rows[b]
+            walked = None if got is None else got.get(cond, [])
+        if mode == "since" and walked is not None:
+            return walked
+        full = [poly.poly_trade_row(t) for t in poly.trades_tail(cond, session=sess)]
+        time.sleep(REQUEST_PAUSE_S)
+        if walked is None:
+            return full
+        self._audit(b, cond, walked, full)
+        have = {r[2] for r in full}
+        return full + [r for r in walked if r[2] not in have]
+
+    def block(self) -> dict:
+        """The done line's `tail_since`: open markets by mode, then the walk."""
+        modes = dict.fromkeys(TAIL_MODES, 0)
+        for mode in self.modes.values():
+            modes[mode] += 1
+        return {"markets": modes, **self.counts, "margin_s": SINCE_MARGIN_S}
+
+
+def _fetch_market(sess, m, cond, pair, watermarks, now, batch, plan) -> None:
+    """The paced fetches for one market: each token's price history from its
+    watermark (chunked; the API rejects spans over ~30d) and the trade tail
+    as `plan` has it -- since the last run's start, or from offset 0 -- with
+    the tail stops the client recorded."""
     for token, outcome in zip(pair, ("yes", "no"), strict=True):
         wm = watermarks.get(token)
         # First capture reaches the full ~60d retention window; later
@@ -444,9 +667,8 @@ def _fetch_market(sess, m, cond, pair, watermarks, now, batch) -> None:
         hist = poly.prices_history_range(token, start, session=sess)
         batch["prices"].extend(poly.price_rows(token, cond, outcome, hist))
         time.sleep(REQUEST_PAUSE_S)
-    batch["trades"].extend(poly.poly_trade_row(t) for t in poly.trades_tail(cond, session=sess))
+    batch["trades"].extend(plan.tail(sess, cond))
     batch["tail_stops"].extend(poly.take_tail_stops())
-    time.sleep(REQUEST_PAUSE_S)
 
 
 class _EnumerationSession:
@@ -533,6 +755,7 @@ def sweep(
                 watermarks = store.poly_price_watermarks()
                 prior, prior_note = load_prior(store)
                 resolved = resolved_complete(store)
+                floors, stops = tail_floors(store, now)
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
 
@@ -576,6 +799,10 @@ def sweep(
     # OTHER population, the markets it fetches.
     closed_ids = {c for m, c in zip(markets, ids, strict=True) if m.get("closed")}
     skipped_ids = {c for c in closed_ids if c in resolved}
+    # The open segment only: a closed market's fetch is its last, and takes
+    # the full tail.
+    plan = TailPlan(ids[:n_open], floors, stops, resolved, now)
+    print(f"[poly] tail plan: {json.dumps(plan.block()['markets'])}", flush=True)
 
     for i, m in enumerate(markets):
         cond = m.get("conditionId")
@@ -612,7 +839,7 @@ def sweep(
                     del batch["prices"][n_p:]
                     del batch["trades"][n_t:]
                     del batch["tail_stops"][n_ts:]
-                    _fetch_market(sess, m, cond, pair, watermarks, now, batch)
+                    _fetch_market(sess, m, cond, pair, watermarks, now, batch, plan)
 
                 pause.run(fetch, cond[:16])
         except Exception as exc:
@@ -695,6 +922,7 @@ def sweep(
         k: round(batch.get("step_s", {}).get(k, 0.0) / 60, 1) for k in FLUSH_STEPS
     }
     totals["n_tail_stops"] = batch["n_tail_stops"]
+    totals["tail_since"] = plan.block()
     totals["elapsed_min"] = round((time.monotonic() - t0) / 60, 1)
     totals["error_classes"] = error_classes
     totals["net_pauses"] = pause.block()

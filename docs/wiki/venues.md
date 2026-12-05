@@ -132,6 +132,17 @@ markets/candles are unrecoverable. Streams are unrecoverable everywhere.
   same order/filter params plus server-side `volume_num_min`
   (`iter_markets_by_volume` does this; params from
   gamma-api.polymarket.com/openapi.json).
+- Polymarket Data API `/v2/trades` (contract `/v2/openapi.json`, probed
+  2026-12-05): `condition=` takes up to 20 comma-separated ids (the 21st
+  is a 400) and serves ONE merged newest-first keyset feed on
+  `(block_timestamp, sequence_id)`; `limit` max 1000 and the cursor
+  carries it; `start`/`end` are honoured on the `user` shape only, so a
+  market's tape has no server-side `since`; `taker_only` defaults true
+  (the default and `true` return the same rows). A print reaches the feed
+  late by under the sweep's ~4 min enumeration: 0 of 98,542 prints one
+  run added were older than the previous run's start (two backup slots).
+  The poly sweep's since-walk stands on these
+  ([data-pipeline](data-pipeline.md)).
 - **Gamma 500s on the LAST page of a long keyset chain** instead of
   returning `next_cursor: null`. Triggered by the walk's own volume
   FLOOR, not by the clock and not by the page index — banded probes

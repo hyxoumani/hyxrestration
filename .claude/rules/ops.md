@@ -1114,6 +1114,19 @@
   market and loses nothing. Every wall figure in the wiki dated before
   12-05 is in the old unit; before budgeting around a measured rate, name
   the unit the venue charges in.
+- The poly sweep walks an OPEN market's prints since the run that last
+  fetched it, 20 markets to a merged request, since 2026-12-05
+  (`poly_sweep.SINCE_WALK`, mistakes #278). Read `[poly] tail plan:` and
+  the done line's `tail_since`: `audit_missed` must be 0 (a rotation-day
+  market is walked AND tailed; nonzero is the merged feed dropping prints
+  -- set `SINCE_WALK = False` and promote); `fallback_markets` in the
+  hundreds is the venue refusing the merged request, and the run then
+  costs what it did before with nothing lost. `segments.open.trades` now
+  counts prints FETCHED by walks and rotation tails (~1M, was 4.4M): its
+  fall is not a traffic drop. The walk lives in
+  `collector/venues/polymarket_tail.py` because `polymarket.py` is in the
+  stream daemon's import closure: client code for a batch unit goes in a
+  module the daemons do not import, or the promote restarts the stream.
 - Kalshi's limiter is ONE bucket per host: 600 deep, 200 a second, 50 for
   a candlesticks, batch, trades or events request AND for a `/markets`
   listing the venue has not just served, which prints no header (venues.md,
