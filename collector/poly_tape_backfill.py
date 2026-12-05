@@ -184,12 +184,16 @@ def run(
     markets: list[tuple[str, int]],
     walk: Walk,
     *,
-    ledger: str | Path = LEDGER,
+    ledger: str | Path | None = None,
     max_pages: int = MAX_PAGES,
     min_free_b: int = int(MIN_FREE_GB * 1024**3),
     sleep=time.sleep,
 ) -> tuple[int, dict]:
-    """Walk `markets` and land their tapes: `(exit code, totals)`."""
+    """Walk `markets` and land their tapes: `(exit code, totals)`.
+
+    `ledger` resolves at CALL time: a default argument would bind the module
+    constant at definition and ignore a test's redirect of it."""
+    ledger = ledger or LEDGER
     t0 = time.monotonic()
     totals: dict = {
         "markets": 0,

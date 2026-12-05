@@ -345,3 +345,13 @@ def test_a_second_copy_is_refused_before_it_asks_the_venue_anything(
     assert tb.main(argv, walk=_walker({"0xa": (7, "end")}, calls)) == 75
     assert calls == [] and _counts(db)["0xa"] == 3
     assert "another poly_tape_backfill holds the instance lock; aborting" in capsys.readouterr().out
+
+
+def test_the_default_ledger_is_read_when_the_run_starts_not_when_the_module_loads(
+    tmp_path, lock, monkeypatch
+):
+    db = _db(tmp_path, {("polymarket", "0xa"): 3})
+    monkeypatch.setattr(tb, "LEDGER", str(tmp_path / "elsewhere.jsonl"))
+    code, _ = tb.run(db, [("0xa", 3)], _walker({"0xa": (4, "end")}))
+    assert code == 0
+    assert [r["market_id"] for r in _ledger(tmp_path / "elsewhere.jsonl")] == ["0xa"]

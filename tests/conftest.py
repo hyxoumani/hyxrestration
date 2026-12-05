@@ -45,6 +45,7 @@ tempfile.tempdir = str(PYTEST_TMP_ROOT)
 #: someone adds the twelfth one.
 SIDECAR_CONSTANTS: tuple[tuple[str, str], ...] = (
     ("collector.collect", "SKIP_LOG"),
+    ("collector.poly_tape_backfill", "LEDGER"),
     ("collector.health", "RAW_FRAMES_DIR"),
     ("collector.qa", "BACKUP_DIR"),
     ("collector.rawsizes", "LEDGER"),
