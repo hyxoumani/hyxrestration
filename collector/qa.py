@@ -5290,6 +5290,113 @@ def _parse_done(text: str) -> dict | None:
     return obj if isinstance(obj, dict) else None
 
 
+#: Hours of the poly sweep's journal the since-walk audit reads. The newest
+#: done line is today's (04:15Z start, done by ~09Z, QA at 17:10Z) and
+#: yesterday's is ~32 h old by then: outside on purpose, so a day with no
+#: done line reads UNVERIFIED and never as yesterday's clean audit.
+POLY_SINCE_AUDIT_LOOKBACK_H = 30.0
+#: Share of the walked markets a run may send back to their own full tail
+#: before the walk is not walking. A fallback loses nothing -- it is the
+#: fetch as it was before 2026-12-05 -- so this is a COST alarm: past half,
+#: the merged request is being refused and the run is back on its old wall
+#: with nothing but this line to say so.
+POLY_SINCE_FALLBACK_FRAC = 0.5
+_POLY_SINCE_SECTION = "poly-since-audit"
+
+
+def poly_since_blocks(text: str) -> list[tuple[datetime | None, dict]]:
+    """Every `tail_since` block on a poly done line in `text`, oldest first,
+    with the line's own instant. A done line from before the since-walk
+    carries none and is not in the list."""
+    out: list[tuple[datetime | None, dict]] = []
+    for line in text.splitlines():
+        d = _DONE_RE.search(line)
+        done = _parse_done(d.group(1)) if d else None
+        blk = done.get("tail_since") if done else None
+        if isinstance(blk, dict) and isinstance(blk.get("markets"), dict):
+            out.append((_record_ts(line), blk))
+    return out
+
+
+def qa_poly_since_audit(text: str | None = None, now: datetime | None = None) -> None:
+    """Fail when the poly sweep's since-walk lost a print its own audit saw.
+
+    Since 2026-12-05 the sweep fetches an open market's prints SINCE the run
+    that last fetched it, 20 markets to a merged request, instead of the
+    whole tail (mistakes #278). A client-side stop on a merged feed is a
+    claim about the venue -- that the feed is complete and newest-first under
+    its cursor -- and the claim was measured once, on a rehearsal. The sweep
+    re-measures it daily: each market takes its full tail one day in seven
+    and is walked as well that day, and `audit_missed` counts the tail's
+    prints inside the walked window that the walk did not return. Nothing
+    read that count but a pass that happened to open the journal; this does.
+
+    Three more readings ride the same line. `foreign_rows`: the feed served a
+    market the request did not name. A majority of walked markets sent back
+    to their own tails: no loss, but the run costs what it did before and
+    says so nowhere else. Rotation-day markets with none audited: the
+    witness is silent, which is not the same as clean.
+    """
+    now = now or datetime.now(UTC)
+    name = "polymarket since-walk audited clean"
+    if text is None:
+        since = now - timedelta(hours=POLY_SINCE_AUDIT_LOOKBACK_H)
+        text = _journal("hyxlab-poly-sweep.service", since, now)
+    blocks = poly_since_blocks(text) if text else []
+    if not blocks:
+        _skipped.append(_POLY_SINCE_SECTION)
+        why = (
+            "the poly sweep's journal is unreadable"
+            if text is None
+            else f"no done line carrying `tail_since` in the last {POLY_SINCE_AUDIT_LOOKBACK_H:g}h"
+        )
+        print(
+            f"SKIP  {name} — UNVERIFIED: {why}, so the walk is neither confirmed nor refuted",
+            flush=True,
+        )
+        return
+    at, blk = blocks[-1]
+
+    def n(key: str, of: dict = blk) -> int:
+        v = of.get(key)
+        return int(v) if isinstance(v, int | float) else 0
+
+    modes = blk["markets"]
+    since_n, rotation = n("since", modes), n("full_rotation", modes)
+    walked = since_n + rotation
+    faults = []
+    if n("audit_missed"):
+        faults.append(
+            f"{n('audit_missed')} of {n('audit_prints'):,} print(s) inside the walked window"
+            f" were in a market's full tail and NOT in its merged walk"
+            f" ({n('audit_markets'):,} market(s) audited): the walk is losing prints --"
+            " set `poly_sweep.SINCE_WALK = False` and promote"
+        )
+    if n("foreign_rows"):
+        faults.append(f"{n('foreign_rows'):,} row(s) of a market the merged request did not name")
+    if walked and n("fallback_markets") > POLY_SINCE_FALLBACK_FRAC * walked:
+        faults.append(
+            f"{n('fallback_markets'):,} of {walked:,} walked market(s) fell back to their own"
+            f" full tail ({n('fallback_stopped')} batch(es) stopped, {n('fallback_deep')} too"
+            " deep): the merged request is being refused and the run costs what it did"
+            " before the walk (nothing is lost)"
+        )
+    if rotation and since_n and not n("audit_markets") and n("fallback_markets") < walked:
+        faults.append(
+            f"{rotation:,} market(s) on their full-tail day and none audited: the witness is silent"
+        )
+    when = f"{at:%m-%d %H:%MZ} run" if at else "newest run"
+    detail = (
+        f"{when}: {since_n:,} walked + {rotation:,} on their full-tail day in"
+        f" {n('batches'):,} batch(es) / {n('requests'):,} request(s), {n('prints'):,} print(s)"
+        f" fetched; audit {n('audit_markets'):,} market(s), {n('audit_prints'):,} print(s),"
+        f" {n('audit_missed')} missed; {n('fallback_markets'):,} fell back; full tail for"
+        f" {n('full_new', modes):,} new, {n('full_owed', modes):,} owed,"
+        f" {n('full_resolved', modes):,} resolved"
+    )
+    check(name, not faults, "; ".join([*faults, detail]))
+
+
 def _fade_overlap_h(start: datetime, end: datetime) -> float:
     """Hours of [start, end) spent inside any 23:00-04:00Z fade window."""
     total = 0.0
@@ -6117,6 +6224,7 @@ def main() -> None:
         qa_stream_stalls()  # ledger + journal witness; a stall IS the archive unwritable
         qa_fade_window_capture()  # journal-only, for the same reason
         qa_batch_run_budget()  # journal-only, for the same reason
+        qa_poly_since_audit()  # journal-only: the sweep's own done line
         # `_ran` and `_watched` are read here for the same reason the findings
         # are: they must be the LIVE sets at the moment of the comparison, not
         # ones captured earlier.

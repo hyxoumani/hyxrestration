@@ -1119,7 +1119,9 @@
   (`poly_sweep.SINCE_WALK`, mistakes #278). Read `[poly] tail plan:` and
   the done line's `tail_since`: `audit_missed` must be 0 (a rotation-day
   market is walked AND tailed; nonzero is the merged feed dropping prints
-  -- set `SINCE_WALK = False` and promote); `fallback_markets` in the
+  -- set `SINCE_WALK = False` and promote; QA's `polymarket since-walk
+  audited clean` fails on it daily and prints SKIP on a day with no done
+  line); `fallback_markets` in the
   hundreds is the venue refusing the merged request, and the run then
   costs what it did before with nothing lost. `segments.open.trades` now
   counts prints FETCHED by walks and rotation tails (~1M, was 4.4M): its

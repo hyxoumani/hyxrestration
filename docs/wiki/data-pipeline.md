@@ -2353,7 +2353,12 @@ Read on the done line: `tail_since` = `markets` by mode, `batches`,
 `requests`, `prints`, `fallback_stopped/_deep/_markets`, `foreign_rows`,
 `audit_markets/_prints/_missed`. `audit_missed` > 0 is the alarm (the
 merged walk returned fewer prints than the tail inside its own window):
-`SINCE_WALK = False` restores the full tail everywhere. What the audit
+`SINCE_WALK = False` restores the full tail everywhere. QA reads the
+newest done line daily (`qa_poly_since_audit`, "polymarket since-walk
+audited clean", journal-only): FAIL on `audit_missed` > 0, on any
+`foreign_rows`, on more than half the walked markets falling back (a cost,
+not a loss) and on rotation-day markets with none audited; SKIP,
+unverified, when the last 30 h hold no done line with the block. What the audit
 cannot see is a print the feed served later than the margin and outside
 the tail's own fetch -- the weekly rotation absorbs it, uncounted.
 `segments.open.trades` now counts prints FETCHED by walks and rotation
