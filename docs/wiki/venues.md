@@ -173,6 +173,21 @@ markets/candles are unrecoverable. Streams are unrecoverable everywhere.
   135 requests at one a second. ~3,100-4,500 markets settle an hour with
   `mve_filter=exclude`, most 2-4 min after close (p50 164 s, p99 243 s in
   one window) -- and some 9 h to 3.5 d after (mistakes #282).
+- **Kalshi's purge clock is not the CLOSE time for a market that settles
+  late** (probed 2026-12-05 20:36Z, 2 requests). 1,414 markets that closed
+  08-03 .. 09-25 (`KXPLATINUMH`, `KXPALLADIUMH`, `KXGOLD15M`,
+  `KXSILVER15M`, `KXCOPPER15M`) settled in one batch on 12-03
+  21:27-23:13Z, 70-124 days after their close. On 12-05 the per-series
+  listing by close time (`series_ticker=KXPLATINUMH`, `status=settled`,
+  `min_close_ts`/`max_close_ts` around 08-03 22:00Z) returned all 40
+  markets of that close time with `result`, and the candlesticks endpoint
+  a quote candle (bid 0.20 / ask 1.00) for the first asked; the batch
+  candlesticks request served the same range (40 markets, one request, 2
+  of 40 ever quoted). So `sweep.PURGE_HORIZON_DAYS` (60, from close) is a
+  cost bound on a dormant series' resume, not evidence that a given old
+  market is gone: the late-settler repair asks unclamped
+  (`sweep_series(purge_clamp=False)`). How long after SETTLEMENT the
+  venue keeps a market is not measured.
 - **Gamma 500s on the LAST page of a long keyset chain** instead of
   returning `next_cursor: null`. Triggered by the walk's own volume
   FLOOR, not by the clock and not by the page index — banded probes
