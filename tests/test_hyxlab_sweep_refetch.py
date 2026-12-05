@@ -157,3 +157,21 @@ def test_run_sweep_refuses_category_wide_refetch():
             session=object(),
             refetch_from=datetime.now(UTC) - timedelta(days=8),
         )
+
+
+def test_an_unclamped_refetch_asks_the_range_it_was_given(monkeypatch):
+    """The late-settler audit's repair (mistakes #282): its markets are on a
+    listing the venue served by SETTLEMENT time minutes earlier, so their
+    close time is no evidence the range is purged. Measured 2026-12-05 on
+    KXPLATINUMH, closed 08-03 and settled 12-03: listed and candled."""
+    old = datetime.now(UTC) - timedelta(days=124)
+    seen = _run(monkeypatch, _StubStore(), refetch_from=old, refetch_to=old, purge_clamp=False)
+    assert seen["min_close_ts"] == seen["max_close_ts"] == int(old.timestamp())
+
+
+def test_the_clamp_is_the_default_and_inverts_an_old_bounded_range(monkeypatch):
+    """What the audit's repair asked before it passed `purge_clamp=False`:
+    a floor above its own ceiling, which the venue answers with nothing."""
+    old = datetime.now(UTC) - timedelta(days=124)
+    seen = _run(monkeypatch, _StubStore(), refetch_from=old, refetch_to=old)
+    assert seen["min_close_ts"] > seen["max_close_ts"]

@@ -2492,8 +2492,8 @@ as multisets, 0 only in either arm; audit 0 missed of 10,417 points.
 At 12-05's counts that is ~150 batch requests + ~85 audited tokens' 425
 singles for 2,960 -- about 18 min of the run.
 
-**The settled audit (`collector/settled_audit.py`, built 12-05, by hand;
-mistakes #282).** The Kalshi sweep's per-series listing is by close time
+**The settled audit (`collector/settled_audit.py`, built 12-05; the
+Kalshi sweep's last step since 12-06; mistakes #282).** The Kalshi sweep's per-series listing is by close time
 from a watermark and filtered to `settled`, so a market that settles after
 a later-closing sibling was swept is below the watermark for good. The
 reconcile's trade-wire census repairs those that traded, two days later
@@ -2514,6 +2514,63 @@ rehearsed day 4,588 of 4,901 series had nothing settle, and none of the
 285 the sweep found markets in was absent from it -- which is the lever
 on the sweep's small class (153.8 of 311.3 min on 12-05, one listing
 request per series); not built.
+
+*As a step of the sweep (2026-12-06, `sweep.SETTLED_AUDIT_STEP`).* After
+the per-series loop of a STANDING run (no `--series`, `--limit` or
+`--refetch-from`; an aborted run does not audit), `sweep.main` calls
+`settled_audit.run_step` and puts its block on the done line as
+`settled_audit`:
+
+```
+ run N-1 start      run N-1 audit        run N start         run N audit
+     |--- series swept one by one ---|       |--- series ... ---|
+     ^                               ^                          ^
+     floor of run N's window         a market settling here     walks [floor - 1 h, now):
+     (less STEP_MARGIN_S = 1 h)      was "settled_after_sweep"   judges it against run N's
+                                     for run N-1's audit         sweep of its series
+```
+
+The window starts at the START of the last run whose audit completed, not
+at that audit's end: a market that settled after run N-1 reached its
+series could not be judged then, and if it closed below the watermark run
+N will not list it either. `data/settled_audit.jsonl` is the step's ledger
+(one record a step: `run_start`, `lo`, `hi`, `complete`, the block); no
+complete record means a 48 h first window, and a floor older than 168 h
+is clipped and said (`clipped`). The read of the archive is under
+`data/writer.lock` (`sweep._audit_read`), because the step overlaps the
+poly sweep's write bursts and a queue waits exactly as long as the holder
+holds (#167). Each distinct close time of each missed market goes through
+the sweep's own repair (at most `STEP_MAX_RANGES` = 1,000 a step, three
+consecutive raising ranges stop the asking), and the missed tickers are
+then READ BACK: a market with neither a `trades_swept` nor a `markets`
+row after its range was asked is `unrepaired`, whatever the repair
+counted. The repair is asked UNCLAMPED (`sweep_series(purge_clamp=False)`):
+12-03's batch settled 1,414 markets that had closed 08-03..09-25, the
+clamped repair asked an inverted range for each of their 237 close times
+and logged `no settled markets`, and a probe on 12-05 20:36Z found the
+venue still listing them by close time (40 markets at `KXPLATINUMH`
+08-03 22:00Z) with a quote candle -- the purge horizon counts from close
+and says nothing about a market on today's settled listing. One range
+by hand through the unclamped repair: 40 markets, 2 candles, one batch
+candle request, 16.4 s, all 40 with a `trades_swept` row. A missed
+market with no close time on the listing cannot be asked by one:
+`no_close`, counted apart.
+`status` is one of `clean`, `repaired`, `unrepaired`, `incomplete` (a
+range raised or the budget ran out), `error` (the walk or the read
+raised: nothing judged), `not_run`; only the first three complete the
+audit and move the next floor. The block's classes partition `listed`:
+`excluded + outside_universe + swept + settled_after_sweep +
+above_watermark + tape_owed + missed`. QA's `kalshi late settlers audited
+and repaired` (`qa_kalshi_settled_audit`, the sweep unit's journal over
+20 h so yesterday's line is never read as today's) passes on `clean` /
+`repaired`, fails on the other three and on `clipped`, and is UNVERIFIED
+on `not_run` or no block. The module no longer imports `collector.sweep`
+at module level -- the sweep runs as `__main__`, and an import of it from
+here would be a second copy of every counter it keeps -- so the sweep
+hands the step its own `sweep_series` as the repair. The suite refuses
+the walk's venue call (`settled_audit.fetch_markets`, conftest) and
+redirects the ledger; a sweep test that drives `main` pins the step off
+or fakes it.
 
 **The tape backfill (`collector/poly_tape_backfill.py`, built 12-05, by
 hand, NOT yet run).** Counts the population on the newest backup slot

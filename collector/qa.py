@@ -5472,6 +5472,122 @@ def qa_poly_since_audit(text: str | None = None, now: datetime | None = None) ->
     check(name, not faults, "; ".join([*faults, detail]))
 
 
+#: Hours of the Kalshi sweep's journal the late-settler reader takes. The
+#: unit starts 06:10Z and its done line lands 11:20Z-19:15Z (5.2 h batched,
+#: 13 h on a catch-up day); QA runs 17:10Z. Today's line is at most 6 h old
+#: and yesterday's at least 22 h: outside on purpose, so a day whose sweep
+#: is still running reads UNVERIFIED and never as yesterday's audit.
+KALSHI_SETTLED_AUDIT_LOOKBACK_H = 20.0
+_KALSHI_SETTLED_SECTION = "kalshi-settled-audit"
+
+
+def kalshi_settled_blocks(text: str) -> list[tuple[datetime | None, dict]]:
+    """Every `settled_audit` block on a Kalshi sweep done line in `text`,
+    oldest first, with the line's own instant. A line from before the step,
+    or from a targeted run, carries none and is not in the list."""
+    out: list[tuple[datetime | None, dict]] = []
+    for line in text.splitlines():
+        d = _DONE_RE.search(line)
+        done = _parse_done(d.group(1)) if d else None
+        blk = done.get("settled_audit") if done else None
+        if isinstance(blk, dict) and isinstance(blk.get("status"), str):
+            out.append((_record_ts(line), blk))
+    return out
+
+
+def qa_kalshi_settled_audit(text: str | None = None, now: datetime | None = None) -> None:
+    """Fail when the Kalshi sweep's own late-settler audit left a hole.
+
+    The per-series sweep lists by close time from a watermark and steps over
+    a market that settles after a later-closing sibling was swept (mistakes
+    #282: 7,437 never-listed markets in 14 days, whole families settled a day
+    or two late in one batch). Since 2026-12-06 the sweep walks everything
+    that settled since its last audited run, repairs each hole and reads the
+    repair back; the block is on its done line and this is its reader.
+
+    The verdict follows the block's `status`, which is a five-way answer and
+    not a count: `clean` / `repaired` pass; `unrepaired` (a market still has
+    no row, or carried no close time to ask by),
+    `incomplete` (a repair range raised or the range budget ran out) and
+    `error` (the walk or the read raised: nothing was judged) fail; `not_run`
+    (the sweep aborted) and no block at all are UNVERIFIED, never green. A
+    window clipped at the step's maximum fails too: the hours before it were
+    settled and not audited.
+    """
+    now = now or datetime.now(UTC)
+    name = "kalshi late settlers audited and repaired"
+    if text is None:
+        since = now - timedelta(hours=KALSHI_SETTLED_AUDIT_LOOKBACK_H)
+        text = _journal("hyxlab-sweep.service", since, now)
+    blocks = kalshi_settled_blocks(text) if text else []
+    why = None
+    if not blocks:
+        why = (
+            "the Kalshi sweep's journal is unreadable"
+            if text is None
+            else "no done line carrying `settled_audit` in the last"
+            f" {KALSHI_SETTLED_AUDIT_LOOKBACK_H:g}h (the sweep is still running, did not run,"
+            " or ran with the step off)"
+        )
+    elif blocks[-1][1]["status"] == "not_run":
+        why = f"the newest run did not audit ({blocks[-1][1].get('error') or 'no reason given'})"
+    if why is not None:
+        _skipped.append(_KALSHI_SETTLED_SECTION)
+        print(
+            f"SKIP  {name} — UNVERIFIED: {why}; what settled late is neither found nor"
+            " repaired until a run audits, and that run's window reaches back to here",
+            flush=True,
+        )
+        return
+    at, blk = blocks[-1]
+
+    def n(key: str) -> int:
+        v = blk.get(key)
+        return int(v) if isinstance(v, int | float) else 0
+
+    status = blk["status"]
+    faults = []
+    if status == "error":
+        faults.append(
+            f"the audit did not run to its end ({blk.get('error') or 'no error text'}): nothing"
+            " was judged; the next run's window starts where this one's did"
+        )
+    elif status == "incomplete":
+        faults.append(
+            f"{n('ranges') - n('repaired_ranges')} of {n('ranges'):,} repair range(s) not"
+            f" repaired ({n('failed_ranges')} raised; last: {blk.get('error') or 'none'}): the"
+            " next run's window reaches back over them"
+        )
+    elif status not in ("clean", "repaired", "unrepaired"):
+        faults.append(f"a status this reader does not know: {status!r}")
+    if n("unrepaired"):
+        eg = ", ".join(str(t) for t in (blk.get("unrepaired_eg") or [])[:3])
+        faults.append(
+            f"{n('unrepaired')} missed market(s) still have no row after their repair range was"
+            f" asked (e.g. {eg}): the sweep's close-time listing does not return them"
+        )
+    if n("no_close"):
+        faults.append(
+            f"{n('no_close')} missed market(s) carried no close time on the settled listing and"
+            " could not be asked for by one"
+        )
+    if blk.get("clipped") is True:
+        faults.append(
+            f"the window was clipped at {blk.get('window_h')} h: settlements before it were not"
+            " audited (`python -m collector.settled_audit --hours N --commit`, sweeps idle)"
+        )
+    when = f"{at:%m-%d %H:%MZ} run" if at else "newest run"
+    detail = (
+        f"{when}: {n('listed'):,} market(s) settled in {blk.get('window_h')} h"
+        f" ({n('requests'):,} request(s), {blk.get('wall_s')} s); {n('missed'):,} never listed in"
+        f" {n('missed_series')} series ({n('missed_traded')} traded), {n('repaired_markets'):,}"
+        f" market(s) landed from {n('repaired_ranges')} of {n('ranges')} range(s),"
+        f" {n('unrepaired')} left; {n('tape_owed')} tape owed (the trade pass's),"
+        f" {n('above_watermark'):,} above a watermark (the series' own resume)"
+    )
+    check(name, not faults, "; ".join([*faults, detail]))
+
+
 def _fade_overlap_h(start: datetime, end: datetime) -> float:
     """Hours of [start, end) spent inside any 23:00-04:00Z fade window."""
     total = 0.0
@@ -6300,6 +6416,7 @@ def main() -> None:
         qa_fade_window_capture()  # journal-only, for the same reason
         qa_batch_run_budget()  # journal-only, for the same reason
         qa_poly_since_audit()  # journal-only: the sweep's own done line
+        qa_kalshi_settled_audit()  # journal-only: the Kalshi sweep's own done line
         # `_ran` and `_watched` are read here for the same reason the findings
         # are: they must be the LIVE sets at the moment of the comparison, not
         # ones captured earlier.

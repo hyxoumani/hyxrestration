@@ -5724,7 +5724,22 @@ Format: what happened → root cause → error type → prevention tier
      watermarks untouched, the archive held 0.39 s). 16 tests, 18 of 18
      landed mutants. NOT done: the audit is by hand -- it is not yet a
      step of the daily sweep or a QA check, and the days before 12-04 are
-     being read as this is written (status.md). Rule: **a watermark over
+     being read as this is written (status.md). **Done 12-05 20:5xZ:**
+     the standing sweep's last step since the 12-06 run
+     (`sweep.SETTLED_AUDIT_STEP`, `settled_audit.run_step`: window from
+     the start of the last audited run, repair, read-back, its own
+     ledger) and QA's `kalshi late settlers audited and repaired` on the
+     done line's `settled_audit.status`. The first cut of the step
+     counted a missed market that closed past the repair's 60-day floor
+     as unrepairable (`beyond_horizon`) because `sweep_series` clamps a
+     repair's floor to the purge horizon; its own live rehearsal read
+     1,414 of 1,414 missed markets into that class, and two probe
+     requests showed the venue serving them (closed 08-03, settled
+     12-03, listed by close time, candle and all). The clamp encoded
+     "old close = purged" and the audit's markets are exactly the ones
+     for which that is false; the repair now passes `purge_clamp=False`.
+     **A class named "cannot be repaired" is a claim about the venue:
+     ask the venue once before shipping the class.** Rule: **a watermark over
      a listing that filters on a state (`settled`) is sound only if rows
      enter that state in watermark order; when the venue offers the
      state's own timestamp, enumerate by that and keep the watermark for

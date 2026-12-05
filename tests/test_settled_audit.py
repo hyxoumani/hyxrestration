@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 import pytest
 
 from collector import settled_audit as sa
+from collector import sweep as sweep_mod
 from hyxlab.store import Store
 
 
@@ -224,7 +225,7 @@ def cli(monkeypatch):
 
     monkeypatch.setattr(sa, "walk_settled", walk_settled)
     monkeypatch.setattr(sa, "read_archive", read_archive)
-    monkeypatch.setattr(sa.sweep, "sweep_series", sweep_series)
+    monkeypatch.setattr(sweep_mod, "sweep_series", sweep_series)
     return seen
 
 
@@ -256,7 +257,11 @@ def test_with_commit_each_close_time_goes_through_the_sweeps_repair_unbudgeted(
     monkeypatch.setattr("sys.argv", ["settled_audit", "--commit"])
     sa.main()
     at = datetime.fromtimestamp(CLOSE, tz=UTC)
-    assert cli["repairs"] == [("KXSILVERH", None, {"refetch_from": at, "refetch_to": at})]
+    # Unclamped: a market on today's settled listing is served whatever
+    # its close time.
+    assert cli["repairs"] == [
+        ("KXSILVERH", None, {"refetch_from": at, "refetch_to": at, "purge_clamp": False})
+    ]
     done = _done(capsys.readouterr().out)
     assert done["committed"] is True
     assert done["repaired"] == {"ranges": 1, "markets": 71, "candles": 12}
@@ -271,3 +276,311 @@ def test_a_long_window_is_audited_a_day_at_a_time(cli, monkeypatch, capsys):
     assert all(a[1] == b[0] for a, b in zip(walks, walks[1:], strict=False))
     done = _done(capsys.readouterr().out)
     assert (done["listed"], done["requests"], done["missed"]) == (3, 12, 2)
+
+
+# --- the audit as a step of the daily sweep (2026-12-06) ------------------------
+
+NOW = _e("2026-12-06 11:30:00")
+RUN = _e("2026-12-06 06:10:00")
+EXCL = ("KXMVE",)
+
+
+def _step(tmp_path, monkeypatch, listing, *, rows=None, repair=None, ledger=None, **kw):
+    """`run_step` over one faked walk. `rows` is the archive as a mutable
+    pair of sets the fake repair may add to: (swept, listed)."""
+    rows = rows if rows is not None else (set(), set())
+    seen = {"walks": [], "reads": [], "repairs": []}
+
+    def walk(lo, hi, sess):
+        seen["walks"].append((lo, hi))
+        return (listing if len(seen["walks"]) == 1 else {}), 4
+
+    def read(db, tickers, since):
+        seen["reads"].append(list(tickers))
+        return {"KXSILVERH": LOOK, "KXMVEX": LOOK}, {"KXSILVERH": WM}, set(rows[0]), set(rows[1])
+
+    def default_repair(series, at):
+        seen["repairs"].append((series, at))
+        rows[0].update(t for t in listing if sa.series_of(t) == series)
+        return 2, 5, False
+
+    monkeypatch.setattr(sa, "walk_settled", walk)
+    blk = sa.run_step(
+        "unused.duckdb",
+        None,
+        RUN,
+        repair=repair or default_repair,
+        excluded=EXCL,
+        read=read,
+        ledger=ledger or tmp_path / "ledger.jsonl",
+        now=NOW,
+        **kw,
+    )
+    return blk, seen
+
+
+LISTING = {
+    LATE: sa.Settled(CLOSE, SETTLED, 11.0),
+    "KXSILVERH-26DEC0401-T43.499": sa.Settled(CLOSE, SETTLED, 0.0),
+    "KXSILVERH-26DEC0402-T1": sa.Settled(CLOSE + 3600, SETTLED, 0.0),
+    "KXMVEX-1": sa.Settled(CLOSE, SETTLED, 0.0),
+    "KXOTHER-1": sa.Settled(CLOSE, SETTLED, 0.0),
+}
+
+
+def test_the_module_does_not_import_the_sweep_at_module_level():
+    """`python -m collector.sweep` is `__main__`: an import of
+    `collector.sweep` from here would be a second copy of the module, and
+    the step's repairs would count into counters no done line prints."""
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(sa))
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom):
+            names = {f"{node.module}.{a.name}" for a in node.names} | {node.module}
+            assert "collector.sweep" not in names, ast.dump(node)
+        elif isinstance(node, ast.Import):
+            assert all(a.name != "collector.sweep" for a in node.names)
+
+
+def test_the_first_step_reaches_two_days_back():
+    assert sa.step_floor([], NOW) == (NOW - 48 * 3600, False)
+
+
+def test_the_floor_is_the_last_audited_runs_start_less_the_margin():
+    recs = [
+        {"run_start": RUN - 3 * 86400, "complete": True},
+        {"run_start": RUN - 2 * 86400, "complete": True},
+        # A run whose audit failed or stopped short audited nothing to its
+        # end: the window it owed is still owed.
+        {"run_start": RUN - 86400, "complete": False},
+        {"run_start": RUN - 3600, "complete": "yes"},
+    ]
+    assert sa.step_floor(recs, NOW) == (RUN - 2 * 86400 - sa.STEP_MARGIN_S, False)
+    # The margin covers a series swept the second the run started.
+    assert sa.STEP_MARGIN_S >= sa.SETTLE_MARGIN_S
+
+
+def test_a_floor_older_than_the_widest_window_is_clipped_and_says_so():
+    recs = [{"run_start": NOW - 30 * 86400, "complete": True}]
+    assert sa.step_floor(recs, NOW) == (NOW - int(sa.STEP_MAX_WINDOW_H * 3600), True)
+
+
+def test_a_missing_or_torn_ledger_is_no_record(tmp_path):
+    assert sa.read_ledger(tmp_path / "absent.jsonl") == []
+    p = tmp_path / "l.jsonl"
+    p.write_text('{"run_start": 5, "complete": true}\n{"run_start": 9, "compl\n[1]\n')
+    assert sa.read_ledger(p) == [{"run_start": 5, "complete": True}]
+
+
+def test_a_clean_step_says_clean_and_its_counts_partition_the_listing(tmp_path, monkeypatch):
+    listing = {k: v for k, v in LISTING.items() if not k.startswith("KXSILVERH")}
+    blk, seen = _step(tmp_path, monkeypatch, listing)
+    assert blk["status"] == "clean" and blk["error"] is None
+    assert (blk["missed"], blk["ranges"], blk["unrepaired"]) == (0, 0, 0)
+    assert seen["repairs"] == []
+    parts = ("excluded", "outside_universe", "swept", "settled_after_sweep", "above_watermark")
+    assert blk["listed"] == sum(blk[k] for k in (*parts, "tape_owed")) + blk["missed"] == 2
+    assert blk["excluded"] == 1 and blk["outside_universe"] == 1
+
+
+def test_a_missed_market_is_repaired_by_close_time_and_read_back(tmp_path, monkeypatch):
+    blk, seen = _step(tmp_path, monkeypatch, LISTING)
+    assert blk["status"] == "repaired"
+    assert (blk["missed"], blk["missed_traded"], blk["missed_series"]) == (3, 1, 1)
+    at = lambda t: datetime.fromtimestamp(t, tz=UTC)  # noqa: E731
+    assert seen["repairs"] == [("KXSILVERH", at(CLOSE)), ("KXSILVERH", at(CLOSE + 3600))]
+    assert (blk["ranges"], blk["repaired_ranges"], blk["failed_ranges"]) == (2, 2, 0)
+    assert (blk["repaired_markets"], blk["repaired_candles"]) == (4, 10)
+    # The read-back asks for exactly the missed tickers, after the repairs.
+    assert sorted(seen["reads"][-1]) == sorted(t for t in LISTING if t.startswith("KXSILVERH"))
+    assert blk["unrepaired"] == 0 and blk["unrepaired_eg"] == []
+    assert blk["listed"] == 5 and blk["requests"] == 8  # two day-chunks, 4 each
+
+
+def test_a_repair_that_lands_no_row_is_unrepaired_whatever_it_counted(tmp_path, monkeypatch):
+    """The repair is the sweep's listing by close time: a market it does not
+    return is still a hole, and only the archive says so."""
+    blk, _ = _step(tmp_path, monkeypatch, LISTING, repair=lambda series, at: (71, 12, False))
+    assert blk["status"] == "unrepaired"
+    assert blk["unrepaired"] == 3 and len(blk["unrepaired_eg"]) == 3
+    assert blk["repaired_ranges"] == blk["ranges"] == 2
+
+
+def test_a_listed_row_counts_as_repaired_too(tmp_path, monkeypatch):
+    rows = (set(), set())
+
+    def repair(series, at):
+        rows[1].update(t for t in LISTING if t.startswith("KXSILVERH"))
+        return 3, 0, False
+
+    blk, _ = _step(tmp_path, monkeypatch, LISTING, rows=rows, repair=repair)
+    assert blk["status"] == "repaired" and blk["unrepaired"] == 0
+
+
+def test_a_market_that_closed_months_ago_is_asked_like_any_other(tmp_path, monkeypatch):
+    """Measured 12-05: KXPLATINUMH closed 08-03 and settled 12-03 -- the
+    venue lists it by close time and serves its candle 124 days on."""
+    old = NOW - 124 * 86400
+    listing = {"KXSILVERH-OLD-1": sa.Settled(old, SETTLED, 0.0)}
+    blk, seen = _step(tmp_path, monkeypatch, listing)
+    assert seen["repairs"] == [("KXSILVERH", datetime.fromtimestamp(old, tz=UTC))]
+    assert (blk["status"], blk["missed"], blk["no_close"], blk["unrepaired"]) == (
+        "repaired",
+        1,
+        0,
+        0,
+    )
+
+
+def test_a_market_with_no_close_time_cannot_be_asked_and_is_said(tmp_path, monkeypatch):
+    listing = {
+        "KXSILVERH-NOCLOSE": sa.Settled(None, SETTLED, 0.0),
+        "KXSILVERH-26DEC0401-T9": sa.Settled(CLOSE, SETTLED, 0.0),
+    }
+    blk, seen = _step(tmp_path, monkeypatch, listing)
+    assert (blk["missed"], blk["no_close"], blk["ranges"]) == (2, 1, 1)
+    assert len(seen["repairs"]) == 1
+    # The read-back is of the asked one only; the other is its own count.
+    assert seen["reads"][-1] == ["KXSILVERH-26DEC0401-T9"]
+    assert blk["status"] == "unrepaired" and blk["unrepaired"] == 0
+
+
+def test_a_range_that_raises_leaves_the_step_incomplete_and_the_rest_asked(tmp_path, monkeypatch):
+    calls = []
+
+    def repair(series, at):
+        calls.append(at)
+        if len(calls) == 1:
+            raise OSError("read timed out")
+        return 1, 0, False
+
+    blk, _ = _step(tmp_path, monkeypatch, LISTING, repair=repair)
+    assert blk["status"] == "incomplete"
+    assert (blk["ranges"], blk["repaired_ranges"], blk["failed_ranges"]) == (2, 1, 1)
+    assert "read timed out" in blk["error"] and len(calls) == 2
+
+
+def test_three_ranges_raising_in_a_row_stop_the_asking(tmp_path, monkeypatch):
+    listing = {f"KXSILVERH-D{i}-A": sa.Settled(CLOSE + i * 3600, SETTLED, 0.0) for i in range(8)}
+    calls = []
+
+    def repair(series, at):
+        calls.append(at)
+        raise RuntimeError("venue down")
+
+    blk, _ = _step(tmp_path, monkeypatch, listing, repair=repair)
+    assert len(calls) == sa.STEP_ABORT_CONSEC_FAILS == blk["failed_ranges"]
+    assert blk["status"] == "incomplete" and blk["ranges"] == 8
+
+
+def test_a_success_between_failures_resets_the_run_of_them(tmp_path, monkeypatch):
+    listing = {f"KXSILVERH-D{i}-A": sa.Settled(CLOSE + i * 3600, SETTLED, 0.0) for i in range(6)}
+    calls = []
+
+    def repair(series, at):
+        calls.append(at)
+        if len(calls) % 3 == 0:
+            return 1, 0, False
+        raise RuntimeError("flaky")
+
+    blk, _ = _step(tmp_path, monkeypatch, listing, repair=repair)
+    assert len(calls) == 6 and blk["failed_ranges"] == 4 and blk["repaired_ranges"] == 2
+
+
+def test_the_range_budget_bounds_a_step_and_leaves_it_incomplete(tmp_path, monkeypatch):
+    monkeypatch.setattr(sa, "STEP_MAX_RANGES", 2)
+    listing = {f"KXSILVERH-D{i}-A": sa.Settled(CLOSE + i * 3600, SETTLED, 0.0) for i in range(5)}
+    blk, seen = _step(tmp_path, monkeypatch, listing)
+    assert len(seen["repairs"]) == 2 and blk["ranges"] == 5
+    assert blk["status"] == "incomplete"
+
+
+@pytest.mark.parametrize(
+    "exc", [OSError("Connection reset"), RuntimeError("did not drain"), sa.duckdb.IOException("x")]
+)
+def test_a_walk_or_read_that_raises_is_an_error_block_never_a_raise(tmp_path, monkeypatch, exc):
+    def boom(*a, **k):
+        raise exc
+
+    monkeypatch.setattr(sa, "walk_settled", boom)
+    blk = sa.run_step(
+        "unused.duckdb",
+        None,
+        RUN,
+        repair=lambda s, a: (0, 0, False),
+        excluded=EXCL,
+        read=lambda *a: ({}, {}, set(), set()),
+        ledger=tmp_path / "l.jsonl",
+        now=NOW,
+    )
+    assert blk["status"] == "error" and type(exc).__name__ in blk["error"]
+    (rec,) = sa.read_ledger(tmp_path / "l.jsonl")
+    assert rec["complete"] is False and rec["run_start"] == RUN
+
+
+def test_a_test_bug_is_not_swallowed_as_a_venue_error(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("reached the live venue")
+
+    monkeypatch.setattr(sa, "walk_settled", boom)
+    with pytest.raises(AssertionError):
+        sa.run_step(
+            "unused.duckdb",
+            None,
+            RUN,
+            repair=lambda s, a: (0, 0, False),
+            excluded=EXCL,
+            read=lambda *a: ({}, {}, set(), set()),
+            ledger=tmp_path / "l.jsonl",
+            now=NOW,
+        )
+
+
+@pytest.mark.parametrize(
+    "repair, status, complete",
+    [
+        (None, "repaired", True),
+        (lambda s, a: (0, 0, False), "unrepaired", True),
+        (lambda s, a: (_ for _ in ()).throw(OSError("x")), "incomplete", False),
+    ],
+)
+def test_only_an_audit_that_ran_to_its_end_moves_the_next_floor(
+    tmp_path, monkeypatch, repair, status, complete
+):
+    ledger = tmp_path / "l.jsonl"
+    blk, seen = _step(tmp_path, monkeypatch, LISTING, repair=repair, ledger=ledger)
+    assert blk["status"] == status
+    (rec,) = sa.read_ledger(ledger)
+    assert rec["complete"] is complete and rec["status"] == status
+    assert (rec["run_start"], rec["hi"], rec["lo"]) == (RUN, NOW, NOW - 48 * 3600)
+    # The next day's step: its floor is THIS run's start when this audit
+    # completed, and this step's own floor again when it did not.
+    nxt = NOW + 86400
+    lo, _ = sa.step_floor(sa.read_ledger(ledger), nxt)
+    assert lo == (RUN - sa.STEP_MARGIN_S if complete else nxt - 48 * 3600)
+
+
+def test_the_step_walks_from_the_ledgers_floor_to_now_a_day_at_a_time(tmp_path, monkeypatch):
+    ledger = tmp_path / "l.jsonl"
+    prior = RUN - 2 * 86400
+    ledger.write_text(json.dumps({"run_start": prior, "complete": True}) + "\n")
+    blk, seen = _step(tmp_path, monkeypatch, {}, ledger=ledger)
+    lo = prior - sa.STEP_MARGIN_S
+    assert seen["walks"][0][0] == lo and seen["walks"][-1][1] == NOW
+    assert all(a[1] == b[0] for a, b in zip(seen["walks"], seen["walks"][1:], strict=False))
+    assert blk["window_h"] == round((NOW - lo) / 3600, 1) and blk["clipped"] is False
+
+
+def test_a_ledger_that_cannot_be_written_is_said_and_not_raised(tmp_path, monkeypatch):
+    (tmp_path / "f").write_text("a file where the ledger's directory should be")
+    blk, _ = _step(tmp_path, monkeypatch, {}, ledger=tmp_path / "f" / "l.jsonl")
+    assert blk["status"] == "clean" and "Error" in blk["ledger_error"]
+
+
+def test_the_walks_default_fetch_is_refused_in_the_suite():
+    """The conftest pin: a step test that forgets to fake the walk fails
+    here, not at the venue."""
+    with pytest.raises(AssertionError, match="live settled-markets listing"):
+        sa.walk_settled(0, 60, None, pause_s=0)

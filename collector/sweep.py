@@ -34,6 +34,7 @@ from urllib.parse import urlparse
 import duckdb
 import requests
 
+from collector import settled_audit
 from collector.netwait import OutagePause
 from collector.stmtcost import StatementCost
 from collector.venues import kalshi, kalshi_batch
@@ -266,6 +267,10 @@ FLUSH_ROWS = 250_000
 # older than this buys nothing — the range is gone. It bounds the cost of
 # a long-dormant series to a handful of empty adaptive-window probes.
 # 60 matches the initial `--days 60` retention-capture depth.
+# The clock is not the CLOSE time for a market that settles late: one that
+# closed 124 days and settled 2 days earlier was still listed, with its
+# candle, on 2026-12-05 -- which is why the late-settler repair passes
+# `purge_clamp=False`.
 PURGE_HORIZON_DAYS = 60
 
 # Per-burst open budget, deliberately far above open_retry's 60s default.
@@ -956,6 +961,7 @@ def sweep_series(
     refetch_from: datetime | None = None,
     refetch_to: datetime | None = None,
     skip_untraded: bool = False,
+    purge_clamp: bool = True,
 ) -> tuple[int, int, bool]:
     """Capture settled markets + candles for one series since its watermark.
 
@@ -980,7 +986,14 @@ def sweep_series(
     nightly incremental sweep's frontier is untouched; every insert is
     idempotent, and sweep_log records the repaired [floor, max_close]
     interval so recovery is verifiable. Bounded below by the purge
-    horizon like everything else.
+    horizon like everything else -- unless `purge_clamp` is False, which
+    is for a caller that holds the venue's own word that the range is
+    served: the late-settler audit's markets come from a listing by
+    SETTLEMENT time taken minutes earlier, and the horizon counts from
+    close. Measured 2026-12-05: `KXPLATINUMH-26AUG0318`, closed 08-03 and
+    settled 12-03, 124 days past its close -- 40 markets on the close-time
+    listing and a quote candle on the first asked. Clamped, that repair
+    asked an inverted range and recorded `no settled markets`.
 
     `skip_untraded` (SKIP_UNTRADED_SERIES): the listing is paged up to
     `UNTRADED_LIST_MAX` and `max_markets` counts FETCHED markets; a market the
@@ -995,7 +1008,9 @@ def sweep_series(
     ceiling_ts = now
     wm = None
     if repair:
-        floor_ts = max(refetch_from, now - timedelta(days=PURGE_HORIZON_DAYS))
+        floor_ts = refetch_from
+        if purge_clamp:
+            floor_ts = max(refetch_from, now - timedelta(days=PURGE_HORIZON_DAYS))
         if refetch_to is not None:
             ceiling_ts = min(refetch_to, now)
     else:
@@ -1666,6 +1681,47 @@ def doctor(store: Store) -> None:
         print(f"  {cat or '?'}: {n}")
 
 
+#: The late-settler audit as the standing run's last step (mistakes #282).
+#: The per-series loop lists by CLOSE time from a watermark and so steps over
+#: a market that settles after a later-closing sibling was swept; the venue
+#: settles whole families a day or two late in one batch (5,005 markets on
+#: 12-02, 1,843 on 12-03), and until 2026-12-06 each batch waited for a pass
+#: to run `collector.settled_audit` by hand. Off: the done line carries no
+#: `settled_audit` block and QA's reader says UNVERIFIED.
+SETTLED_AUDIT_STEP = True
+
+
+def _audit_read(db: str, tickers: list[str], since: datetime) -> tuple[dict, dict, set, set]:
+    """The audit's archive read under `data/writer.lock`. This process is in
+    the writer club, and the poly sweep it overlaps holds the file a minute
+    at a time: a queue on the flock waits exactly as long as the holder
+    holds, where a read attach's retry ladder guesses (mistakes #167)."""
+    with writer_burst(db) as store:
+        return settled_audit.read_tables(store.conn, tickers, since)
+
+
+def late_settler_step(db: str, days: int, run_start: int, aborted: bool) -> dict:
+    """`settled_audit.run_step` with this module's repair and read: the done
+    line's `settled_audit` block. An ABORTED run does not audit -- the venue,
+    the disk or the lock just refused it -- and the next complete step's
+    window reaches back over this run's."""
+    if aborted:
+        return {"status": "not_run", "error": "the run aborted"}
+    sess = requests.Session()
+    return settled_audit.run_step(
+        db,
+        sess,
+        run_start,
+        # Unclamped: the walk listed these by settlement time minutes ago,
+        # whatever their close time (see `sweep_series`).
+        repair=lambda series, at: sweep_series(
+            db, series, days, sess, None, refetch_from=at, refetch_to=at, purge_clamp=False
+        ),
+        excluded=EXCLUDED_SERIES_PREFIXES,
+        read=_audit_read,
+    )
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="hyxlab exchange-wide archival sweep")
     ap.add_argument("--db", default="data/hyxlab.duckdb")
@@ -1752,6 +1808,7 @@ def main() -> None:
     # days anyone has looked (2026-09-07..23, 714 of them). The ladder that
     # fires most is again the one with no instrument on it (#71, #79).
     kalshi.reset_retry_counts()
+    run_start = int(time.time())
     try:
         totals = run_sweep(
             args.db,
@@ -1764,6 +1821,15 @@ def main() -> None:
             refetch_to=args.refetch_to,
         )
         skipped = totals.pop("lock_skipped", [])
+        # The standing run only: a targeted repair, a smoke `--limit` or a
+        # named-series pass swept a part of the universe on purpose, and an
+        # audit after it would move the next window's floor past series it
+        # never looked at.
+        standing = args.series is None and args.limit is None and args.refetch_from is None
+        if SETTLED_AUDIT_STEP and standing:
+            totals["settled_audit"] = late_settler_step(
+                args.db, args.days, run_start, bool(totals.get("aborted"))
+            )
         # `rows=False`: the per-attach sample is thousands of rows here and
         # the margin is the whole message. Printed on its own line, before
         # the closing census -- which takes a burst of its own and would

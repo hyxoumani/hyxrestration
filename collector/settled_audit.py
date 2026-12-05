@@ -42,6 +42,19 @@ A market the sweep DID list but whose tape request failed (a 429 on one
 market) is in `markets` with no `trades_swept` row: counted apart as
 `tape_owed` and left to the daily trade pass, which owns it.
 
+THE STEP. Since 2026-12-06 the daily Kalshi sweep runs this itself after its
+per-series loop (`run_step`, called from `collector.sweep.main`): the window
+is everything that settled since the START of the last run whose audit
+completed, less an hour -- a market that settled after that run reached its
+series was "tomorrow's" then and is judged now -- and every hole found is
+repaired in the same run and read back from the archive. The block rides
+the sweep's done line as `settled_audit`; `data/settled_audit.jsonl` is the
+step's own ledger of which windows were audited to the end, so a run whose
+audit failed leaves its window to the next one. This module imports nothing
+of the sweep at module level: the sweep hands the step its own repair call,
+because `python -m collector.sweep` is `__main__` and a second import of it
+here would be a second copy of every counter it keeps.
+
 Run (asks the venue ~4 requests per hour of window; writes nothing without
 --commit; keep it off the sweeps' hours, 04:15Z to ~11:30Z):
     python -m collector.settled_audit --hours 30
@@ -54,12 +67,14 @@ import argparse
 import json
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, NamedTuple
 
+import duckdb
 import requests
 
-from collector import sweep
 from collector.venues import kalshi
 from hyxlab.store import held_open
 
@@ -79,6 +94,32 @@ PAGE = 1000
 PAUSE_S = 1.0
 #: Seconds of settlement time audited per walk-and-read.
 CHUNK_S = 86400
+
+#: The step's ledger: one record per run of `run_step`, appended. Relative,
+#: like `qa.STATE`: each tree keeps its own.
+LEDGER = "data/settled_audit.jsonl"
+#: Seconds the step's window reaches back past the start of the last audited
+#: run. A market is judged against its series' newest sweep less
+#: `SETTLE_MARGIN_S`, so the floor must sit below the first series that run
+#: swept by at least that; an hour also covers the enumeration before it.
+STEP_MARGIN_S = 3600
+#: Window of a step with no audited run behind it (the first, or a ledger
+#: that was lost): two days, the sweep's own `--days`.
+STEP_FIRST_WINDOW_H = 48.0
+#: The widest window a step walks (~4.4 requests an hour of window at one a
+#: second: a week is ~13 min). A floor older than this is clipped and the
+#: block says so -- the hours before it are a by-hand `--hours N --commit`.
+STEP_MAX_WINDOW_H = 168.0
+#: Repair ranges a step attempts (~8.6 s each, measured 12-05 on 501 ranges:
+#: 2.4 h). The remainder leaves the step `incomplete`, so the next window
+#: reaches back over it; a repaired market has a row and is not flagged twice.
+STEP_MAX_RANGES = 1000
+#: Consecutive repair ranges that may raise before the step stops asking.
+STEP_ABORT_CONSEC_FAILS = 3
+#: What a step may raise at and survive: the venue (`requests` errors are
+#: `OSError`s, as is the disk floor's refusal), a listing that would not
+#: drain, the archive.
+STEP_ERRORS = (RuntimeError, duckdb.Error, OSError)
 
 
 class Settled(NamedTuple):
@@ -115,6 +156,14 @@ def _volume(m: dict) -> float:
         return 0.0
 
 
+def fetch_markets(sess: requests.Session, params: dict[str, Any]) -> dict:
+    """One `/markets` page: the walk's only call to the venue, as a name of
+    its own so the suite can refuse it (`tests/conftest.py`)."""
+    return kalshi._get_with_429_retry(
+        sess, f"{kalshi.BASE}/markets", params, transport_budget=kalshi._TransportBudget()
+    ).json()
+
+
 def walk_settled(
     lo_ts: int,
     hi_ts: int,
@@ -130,11 +179,7 @@ def walk_settled(
     drain at `MIN_WINDOW_S` raises -- an audit over a partial listing would
     call the unlisted remainder clean."""
     sess = session or requests.Session()
-    fetch = fetch or (
-        lambda params: kalshi._get_with_429_retry(
-            sess, f"{kalshi.BASE}/markets", params, transport_budget=kalshi._TransportBudget()
-        ).json()
-    )
+    fetch = fetch or (lambda params: fetch_markets(sess, params))
     out: dict[str, Settled] = {}
     n_req = 0
     lo = lo_ts
@@ -232,55 +277,288 @@ def repair_ranges(missed: list[Missed]) -> dict[str, list[int]]:
     return {s: sorted(v) for s, v in sorted(out.items())}
 
 
-def read_archive(db: str, tickers: list[str], since: datetime) -> tuple[dict, dict, set, set]:
-    """`(last_sweep, watermarks, swept, listed)` for `find_missed`, in one
-    short read-only hold. `since` bounds the sweep_log read: a series with
-    no completed sweep after it is outside the audit. A repair pass is not
-    a sweep: it looked at one close time, not at the series."""
-    with held_open(db, read_only=True) as st:
-        conn = st.conn
-        last = {
-            r[0]: int(r[1].replace(tzinfo=UTC).timestamp())
-            for r in conn.execute(
-                "SELECT series, max(swept_at) FROM sweep_log"
-                " WHERE swept_at >= ? AND status IN ('ok', 'truncated')"
-                " AND coalesce(note, '') NOT LIKE 'repair pass%' GROUP BY 1",
-                [since.astimezone(UTC).replace(tzinfo=None)],
-            ).fetchall()
-        }
-        wms = {
-            r[0]: int(r[1].replace(tzinfo=UTC).timestamp())
-            for r in conn.execute("SELECT series, last_close_ts FROM watermarks").fetchall()
-            if r[1] is not None
-        }
-        # One statement: the hold is on the 5-minute collector's file, and a
-        # row-at-a-time insert of a day's ~100k tickers would be most of it.
-        conn.execute(
-            "CREATE OR REPLACE TEMP TABLE audit_tickers AS"
-            " SELECT unnest(?::VARCHAR[]) AS market_id",
-            [tickers],
-        )
-        swept = {
-            r[0]
-            for r in conn.execute(
-                "SELECT s.market_id FROM trades_swept s JOIN audit_tickers USING (market_id)"
-            ).fetchall()
-        }
-        listed = {
-            r[0]
-            for r in conn.execute(
-                "SELECT m.market_id FROM markets m JOIN audit_tickers USING (market_id)"
-                " WHERE m.venue = 'kalshi'"
-            ).fetchall()
-        }
+def read_tables(conn, tickers: list[str], since: datetime) -> tuple[dict, dict, set, set]:
+    """`(last_sweep, watermarks, swept, listed)` for `find_missed`, on a
+    connection the caller holds. `since` bounds the sweep_log read: a series
+    with no completed sweep after it is outside the audit. A repair pass is
+    not a sweep: it looked at one close time, not at the series."""
+    last = {
+        r[0]: int(r[1].replace(tzinfo=UTC).timestamp())
+        for r in conn.execute(
+            "SELECT series, max(swept_at) FROM sweep_log"
+            " WHERE swept_at >= ? AND status IN ('ok', 'truncated')"
+            " AND coalesce(note, '') NOT LIKE 'repair pass%' GROUP BY 1",
+            [since.astimezone(UTC).replace(tzinfo=None)],
+        ).fetchall()
+    }
+    wms = {
+        r[0]: int(r[1].replace(tzinfo=UTC).timestamp())
+        for r in conn.execute("SELECT series, last_close_ts FROM watermarks").fetchall()
+        if r[1] is not None
+    }
+    # One statement: the hold is on the 5-minute collector's file, and a
+    # row-at-a-time insert of a day's ~100k tickers would be most of it.
+    conn.execute(
+        "CREATE OR REPLACE TEMP TABLE audit_tickers AS SELECT unnest(?::VARCHAR[]) AS market_id",
+        [tickers],
+    )
+    swept = {
+        r[0]
+        for r in conn.execute(
+            "SELECT s.market_id FROM trades_swept s JOIN audit_tickers USING (market_id)"
+        ).fetchall()
+    }
+    listed = {
+        r[0]
+        for r in conn.execute(
+            "SELECT m.market_id FROM markets m JOIN audit_tickers USING (market_id)"
+            " WHERE m.venue = 'kalshi'"
+        ).fetchall()
+    }
     return last, wms, swept, listed
+
+
+def read_archive(db: str, tickers: list[str], since: datetime) -> tuple[dict, dict, set, set]:
+    """`read_tables` in one short read-only hold: the by-hand tool's read.
+    The sweep's step reads under `data/writer.lock` instead (it is in the
+    writer club, and a queue waits exactly as long as the holder holds)."""
+    with held_open(db, read_only=True) as st:
+        return read_tables(st.conn, tickers, since)
 
 
 def _z(ts: int | None) -> str:
     return "?" if ts is None else datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+class Audit(NamedTuple):
+    missed: list[Missed]
+    #: `find_missed`'s classes plus `excluded` (a family the sweep excludes
+    #: by prefix): with `len(missed)` they PARTITION `listed`.
+    counts: dict[str, int]
+    watermarks: dict[str, int]
+    listed: int
+    requests: int
+    held_s: float
+
+
+def audit_window(
+    db: str,
+    lo: int,
+    hi: int,
+    sess: requests.Session,
+    *,
+    excluded: tuple[str, ...],
+    read: Callable | None = None,
+    tag: str = "[settled-audit]",
+) -> Audit:
+    """Walk what settled in `[lo, hi)` and sort it against the archive, a day
+    at a time: ~100k markets is the unit the walk, the hold on the
+    collector's file and this process's memory were measured at."""
+    read = read or read_archive
+    missed: list[Missed] = []
+    counts: dict[str, int] = defaultdict(int)
+    wms: dict[str, int] = {}
+    n_listed = n_req = 0
+    held_s = 0.0
+    for c_lo in range(lo, hi, CHUNK_S):
+        c_hi = min(c_lo + CHUNK_S, hi)
+        t0 = time.monotonic()
+        listing, n = walk_settled(c_lo, c_hi, sess)
+        n_req += n
+        n_listed += len(listing)
+        mine = [t for t in listing if not series_of(t).startswith(excluded)]
+        counts["excluded"] += len(listing) - len(mine)
+        # A series' sweep counts from the day before the chunk on.
+        since = datetime.fromtimestamp(c_lo - 86400, tz=UTC)
+        t1 = time.monotonic()
+        last, wms, swept, listed = read(db, mine, since)
+        held = time.monotonic() - t1
+        held_s += held
+        found, c = find_missed({t: listing[t] for t in mine}, last, wms, swept, listed)
+        missed.extend(found)
+        for k, v in c.items():
+            counts[k] += v
+        print(
+            f"{tag} {len(listing)} market(s) settled {_z(c_lo)} .. {_z(c_hi)}:"
+            f" {n} request(s), {t1 - t0:.0f} s; archive held {held:.2f} s;"
+            f" {len(found)} never listed",
+            flush=True,
+        )
+    return Audit(missed, dict(counts), wms, n_listed, n_req, held_s)
+
+
+def read_ledger(path: str | Path) -> list[dict]:
+    """The step's records, oldest first. A missing file or a torn line is no
+    record: the floor then falls back to an older one, the wider window."""
+    out: list[dict] = []
+    try:
+        lines = Path(path).read_text().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict):
+            out.append(rec)
+    return out
+
+
+def step_floor(
+    records: list[dict],
+    now: int,
+    *,
+    margin_s: int = STEP_MARGIN_S,
+    first_h: float = STEP_FIRST_WINDOW_H,
+    max_h: float = STEP_MAX_WINDOW_H,
+) -> tuple[int, bool]:
+    """`(lo, clipped)`: where this step's window starts. The start of the
+    newest run whose audit COMPLETED, less the margin -- not that audit's own
+    end: a market that settled after that run reached its series was
+    `settled_after_sweep` then, and only this window can judge it. No such
+    record: `first_h` back. `clipped` when the floor was older than `max_h`."""
+    starts = [
+        r["run_start"]
+        for r in records
+        if r.get("complete") is True and isinstance(r.get("run_start"), int | float)
+    ]
+    lo = int(max(starts)) - margin_s if starts else now - int(first_h * 3600)
+    oldest = now - int(max_h * 3600)
+    return (oldest, True) if lo < oldest else (lo, False)
+
+
+def run_step(
+    db: str,
+    sess: requests.Session,
+    run_start: int,
+    *,
+    repair: Callable[[str, datetime], tuple],
+    excluded: tuple[str, ...],
+    read: Callable | None = None,
+    ledger: str | Path | None = None,
+    now: int | None = None,
+    tag: str = "[sweep] settled audit:",
+) -> dict:
+    """The audit as a step of the daily sweep: walk, repair, read back.
+
+    `repair(series, at)` is the sweep's own below-watermark repair for one
+    close time and returns `sweep_series`'s tuple. `run_start` is the epoch
+    the calling run started at: the NEXT step's floor. Never raises for the
+    venue, the archive or the disk -- the per-series work is done and
+    persisted when this runs -- and says which it was in `status`:
+
+    `clean` nothing missed; `repaired` every missed market has a row now;
+    `unrepaired` every range was asked and some market still has none, or
+    some carried no close time to ask by (`no_close`);
+    `incomplete` a range raised or the range budget ran out; `error` the
+    walk or the read raised and nothing was judged. Only the first three
+    are a COMPLETED audit: after the other two the next step's window still
+    starts where this one's did.
+    """
+    read = read or read_archive
+    now = int(time.time()) if now is None else now
+    ledger = LEDGER if ledger is None else ledger
+    t0 = time.monotonic()
+    lo, clipped = step_floor(read_ledger(ledger), now)
+    blk: dict[str, Any] = {
+        "status": "error",
+        "window_h": round((now - lo) / 3600, 1),
+        "clipped": clipped,
+        "listed": 0,
+        "requests": 0,
+        "archive_held_s": 0.0,
+        "missed": 0,
+        "missed_traded": 0,
+        "missed_series": 0,
+        "no_close": 0,
+        "ranges": 0,
+        "repaired_ranges": 0,
+        "failed_ranges": 0,
+        "repaired_markets": 0,
+        "repaired_candles": 0,
+        "unrepaired": 0,
+        "unrepaired_eg": [],
+        "error": None,
+    }
+    try:
+        got = audit_window(db, lo, now, sess, excluded=excluded, read=read, tag=tag)
+        blk.update(got.counts)
+        blk.update(listed=got.listed, requests=got.requests)
+        # Asked whatever their close time: they are on a listing the venue
+        # served by settlement time this minute, and the purge horizon
+        # counts from close (12-03's batch settled 1,414 markets that had
+        # closed 70-124 days earlier; the venue still lists them by close).
+        askable = [m for m in got.missed if m.close_ts is not None]
+        ranges = [(s, c) for s, closes in repair_ranges(askable).items() for c in closes]
+        blk.update(
+            missed=len(got.missed),
+            missed_traded=sum(1 for m in got.missed if m.volume > 0),
+            missed_series=len({m.series for m in got.missed}),
+            no_close=len(got.missed) - len(askable),
+            ranges=len(ranges),
+        )
+        consec = 0
+        for series, close in ranges[:STEP_MAX_RANGES]:
+            try:
+                n_m, n_c, _ = repair(series, datetime.fromtimestamp(close, tz=UTC))
+            except STEP_ERRORS as e:
+                blk["failed_ranges"] += 1
+                blk["error"] = f"{type(e).__name__}: {str(e)[:160]}"
+                consec += 1
+                print(
+                    f"{tag} repair of {series} at {_z(close)} FAILED ({blk['error']})", flush=True
+                )
+                if consec >= STEP_ABORT_CONSEC_FAILS:
+                    break
+                continue
+            consec = 0
+            blk["repaired_ranges"] += 1
+            blk["repaired_markets"] += n_m
+            blk["repaired_candles"] += n_c
+            print(
+                f"{tag} repaired {series} at {_z(close)}: {n_m} market(s), {n_c} candle(s)",
+                flush=True,
+            )
+        held = got.held_s
+        if askable:
+            # Read back: the repair is the sweep's listing by CLOSE time, and
+            # a market it did not return is still a hole whatever it counted.
+            t1 = time.monotonic()
+            _, _, swept, listed = read(
+                db, [m.ticker for m in askable], datetime.fromtimestamp(lo - 86400, tz=UTC)
+            )
+            held += time.monotonic() - t1
+            left = [m.ticker for m in askable if m.ticker not in swept and m.ticker not in listed]
+            blk.update(unrepaired=len(left), unrepaired_eg=left[:3])
+        blk["archive_held_s"] = round(held, 2)
+        if blk["repaired_ranges"] < blk["ranges"]:
+            blk["status"] = "incomplete"
+        elif blk["unrepaired"] or blk["no_close"]:
+            blk["status"] = "unrepaired"
+        else:
+            blk["status"] = "repaired" if got.missed else "clean"
+    except STEP_ERRORS as e:
+        blk["status"] = "error"
+        blk["error"] = f"{type(e).__name__}: {str(e)[:160]}"
+        print(f"{tag} FAILED ({blk['error']}); the next run's window starts where this did")
+    blk["wall_s"] = round(time.monotonic() - t0, 1)
+    complete = blk["status"] in ("clean", "repaired", "unrepaired")
+    rec = {"ts": now, "run_start": int(run_start), "lo": lo, "hi": now, "complete": complete, **blk}
+    try:
+        Path(ledger).parent.mkdir(parents=True, exist_ok=True)
+        with open(ledger, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError as e:
+        # Unrecorded is the safe side: the next floor is an older record's.
+        blk["ledger_error"] = f"{type(e).__name__}: {str(e)[:120]}"
+    return blk
+
+
 def main() -> None:
+    # Here, never at module level: see THE STEP in the docstring.
+    from collector import sweep
+
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--db", default="data/hyxlab.duckdb")
     ap.add_argument("--hours", type=float, default=30.0, help="settlement window, back from now")
@@ -289,35 +567,8 @@ def main() -> None:
     now = int(time.time())
     lo = now - int(args.hours * 3600)
     sess = requests.Session()
-    missed: list[Missed] = []
-    counts: dict[str, int] = defaultdict(int)
-    wms: dict[str, int] = {}
-    n_listed = n_req = 0
-    held_s = 0.0
-    # A day at a time: ~100k markets is the unit the walk, the hold on the
-    # collector's file and this process's memory were measured at.
-    for c_lo in range(lo, now, CHUNK_S):
-        c_hi = min(c_lo + CHUNK_S, now)
-        t0 = time.monotonic()
-        listing, n = walk_settled(c_lo, c_hi, sess)
-        n_req += n
-        n_listed += len(listing)
-        mine = [t for t in listing if not series_of(t).startswith(sweep.EXCLUDED_SERIES_PREFIXES)]
-        # A series' sweep counts from the day before the chunk on.
-        since = datetime.fromtimestamp(c_lo - 86400, tz=UTC)
-        t1 = time.monotonic()
-        last, wms, swept, listed = read_archive(args.db, mine, since)
-        held_s += time.monotonic() - t1
-        found, c = find_missed({t: listing[t] for t in mine}, last, wms, swept, listed)
-        missed.extend(found)
-        for k, v in c.items():
-            counts[k] += v
-        print(
-            f"[settled-audit] {len(listing)} market(s) settled {_z(c_lo)} .. {_z(c_hi)}:"
-            f" {n} request(s), {t1 - t0:.0f} s; archive held {time.monotonic() - t1:.2f} s;"
-            f" {len(found)} never listed",
-            flush=True,
-        )
+    got = audit_window(args.db, lo, now, sess, excluded=sweep.EXCLUDED_SERIES_PREFIXES)
+    missed, wms = got.missed, got.watermarks
     ranges = repair_ranges(missed)
     by_series: dict[str, list[Missed]] = defaultdict(list)
     for m in missed:
@@ -341,8 +592,16 @@ def main() -> None:
         for series, closes in ranges.items():
             for close in closes:
                 at = datetime.fromtimestamp(close, tz=UTC)
+                # Unclamped: see `run_step`.
                 n_m, n_c, _ = sweep.sweep_series(
-                    args.db, series, 2, sess, None, refetch_from=at, refetch_to=at
+                    args.db,
+                    series,
+                    2,
+                    sess,
+                    None,
+                    refetch_from=at,
+                    refetch_to=at,
+                    purge_clamp=False,
                 )
                 repaired["ranges"] += 1
                 repaired["markets"] += n_m
@@ -354,13 +613,13 @@ def main() -> None:
                 )
     done = {
         "window_h": args.hours,
-        "listed": n_listed,
-        "archive_held_s": round(held_s, 2),
-        "requests": n_req,
+        "listed": got.listed,
+        "archive_held_s": round(got.held_s, 2),
+        "requests": got.requests,
         "missed": len(missed),
         "missed_traded": sum(1 for m in missed if m.volume > 0),
         "missed_series": len(by_series),
-        **counts,
+        **got.counts,
         "committed": bool(args.commit),
         "repaired": repaired,
     }

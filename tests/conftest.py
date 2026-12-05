@@ -46,6 +46,7 @@ tempfile.tempdir = str(PYTEST_TMP_ROOT)
 SIDECAR_CONSTANTS: tuple[tuple[str, str], ...] = (
     ("collector.collect", "SKIP_LOG"),
     ("collector.poly_tape_backfill", "LEDGER"),
+    ("collector.settled_audit", "LEDGER"),
     ("collector.health", "RAW_FRAMES_DIR"),
     ("collector.qa", "BACKUP_DIR"),
     ("collector.rawsizes", "LEDGER"),
@@ -414,6 +415,25 @@ def _disk_floor_reads_a_roomy_disk():
 
 
 @pytest.fixture(autouse=True)
+def _no_live_settled_walk(monkeypatch):
+    """The standing Kalshi sweep ends with the late-settler audit
+    (`sweep.SETTLED_AUDIT_STEP`, mistakes #282), and its walk asks the venue
+    ~4 listings per hour of a two-day window. A test that drives `sweep.main`
+    as a standing run without faking the step would spend ~200 real requests
+    of the host's rate budget and then judge production's archive. Refuse: a
+    test of the step fakes `settled_audit.walk_settled` or passes `fetch`;
+    a test of something else pins `sweep.SETTLED_AUDIT_STEP` False."""
+    from collector import settled_audit
+
+    def refuse(sess, params):
+        raise AssertionError(
+            "a test reached the live settled-markets listing (collector.settled_audit)"
+        )
+
+    monkeypatch.setattr(settled_audit, "fetch_markets", refuse)
+
+
+@pytest.fixture(autouse=True)
 def _no_live_candle_batch(monkeypatch):
     """`sweep_series` asks Kalshi's batch candlesticks endpoint for any two
     markets that share an open and a close (mistakes #277). A sweep test that
@@ -430,3 +450,10 @@ def _no_live_candle_batch(monkeypatch):
         )
 
     monkeypatch.setattr(kalshi_batch, "get_candlesticks_batch", refuse)
+
+
+#: `sweep.SETTLED_AUDIT_STEP` as SHIPPED, captured at import -- for the test
+#: whose subject is the switch itself (other sweep tests pin it off).
+import collector.sweep as _sweep  # noqa: E402
+
+SETTLED_AUDIT_STEP_SHIPPED = _sweep.SETTLED_AUDIT_STEP

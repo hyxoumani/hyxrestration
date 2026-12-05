@@ -26,6 +26,14 @@ import requests
 from collector import sweep as sweep_mod
 
 
+@pytest.fixture(autouse=True)
+def _no_audit_step(monkeypatch):
+    """`main` as a standing run ends with the late-settler audit; these
+    tests are about the loop before it (tests/test_sweep_settled_step.py
+    is the step's)."""
+    monkeypatch.setattr(sweep_mod, "SETTLED_AUDIT_STEP", False)
+
+
 class _FakeLock:
     """main() only ever close()s the instance lock."""
 

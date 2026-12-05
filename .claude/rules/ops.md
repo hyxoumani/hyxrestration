@@ -1129,11 +1129,27 @@
   everything that settled in the window across all series (~4 requests an
   hour of window at 1 a second, the archive held under half a second) and
   prints each never-listed market's series with the repair command;
-  `--commit` runs the sweep's below-watermark repair for each. By hand
-  until it is a step of the sweep: run it after the Kalshi sweep's done
-  line, never inside 04:15Z-11:30Z, and read `missed` on its done line --
+  `--commit` runs the sweep's below-watermark repair for each. Since
+  2026-12-06 the standing sweep runs it as its LAST STEP
+  (`sweep.SETTLED_AUDIT_STEP`; window = since the start of the last run
+  whose audit completed, less an hour, from `data/settled_audit.jsonl`;
+  every hole repaired and read back): read `settled_audit` on the sweep's
+  done line by its `status` -- `clean` / `repaired`; `unrepaired` (a
+  market still has no row after its close time was asked, or `no_close`:
+  it carried none to ask by); `incomplete` / `error` (the next run's
+  window reaches back, nothing is lost by waiting); `not_run` (the sweep
+  aborted) -- and QA's `kalshi late settlers audited and repaired` fails
+  on the middle three and on `clipped` (a floor older than 168 h: the
+  hours before it are the by-hand run's). By hand only for those hours or
+  after days without a completed sweep, never inside 04:15Z-11:30Z.
   `tape_owed` is the trade pass's (a market listed whose tape request was
   refused), `above_watermark` an errored or truncated series' own resume.
+  The audit's repair is NOT clamped to the 60-day purge horizon
+  (`sweep_series(purge_clamp=False)`): the venue settles markets months
+  after their close (12-03: 1,414 that closed 08-03..09-25) and still
+  lists them by close time with their candles -- the horizon is no
+  evidence about a market on today's settled listing. Every other
+  `--refetch-from` stays clamped.
   The venue purges at ~60 days: a hole older than that is gone.
 - The poly sweep walks an OPEN market's prints since the run that last
   fetched it, 20 markets to a merged request, since 2026-12-05

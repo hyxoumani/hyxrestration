@@ -103,6 +103,8 @@ HYXLAB_BACKUP_DIR=/home/devs/hyx-backups .venv/bin/python -m simulator.run_xvenu
 # Kalshi markets that settled in the window and the per-series sweep never
 # listed (late settlers below a watermark, mistakes #282). Plan-only without
 # --commit; ~4 venue requests per hour of window; not inside 04:15Z-11:30Z.
+# The daily sweep runs it as its last step since 12-06 (`settled_audit` on
+# the done line); by hand only for hours a clipped or failed step left.
 .venv/bin/python -m collector.settled_audit --hours 30
 
 # Interactive market-replay UI (paper trading; http://127.0.0.1:8877)
