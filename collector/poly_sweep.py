@@ -48,16 +48,24 @@ from hyxlab.store import (
     reset_attach_waits,
 )
 
-#: Markets per flush. The trades dedup is a full read of `trades.market_id`
-#: (703M rows on the 2026-10-24 backup; poly ids are random hex, so the
-#: BETWEEN prunes nothing) and its cost is per FLUSH, not per row: measured
-#: on that backup at 4 threads, 7.21s for 25 markets / 18k prints, 7.80s for
-#: 100 / 74k, 6.82s for 200 / 164k. At 25 the 2026-10-25 run flushed 775
-#: times for `flush 166.8 min` of a 572.9-min run (budget 8.0h). 100 cuts
-#: the scans ~4x for a hold that grows by the staging of 3x more rows,
-#: which `Store._stage_rows` made ~0.3s; 200 was no faster per scan and
-#: doubles the batch a failed flush carries. Re-read on the next done line.
-FLUSH_MARKETS = 100
+#: When a batch is worth a writer burst. The trades dedup is a full read of
+#: `trades.market_id` (703M rows on the 2026-10-24 backup; poly ids are random
+#: hex, so the BETWEEN prunes nothing) and its cost is per FLUSH, not per row:
+#: measured on that backup at 4 threads, 7.21s for 25 markets / 18k prints,
+#: 7.80s for 100 / 74k, 6.82s for 200 / 164k. Until 2026-12-05 the trigger was
+#: 100 ENUMERATED markets, priced when every market brought its full tail
+#: (~74k prints a batch). The since-walk cut an open batch to ~17k prints, and
+#: in the closed segment 9 markets in 100 are fetched at all -- the rest are
+#: resolved skips with a Gamma row and nothing else -- so the 12-05 run paid
+#: 195 scans, `trades` 34.7 min of flush for 1.95M fetched prints against 34.5
+#: for 5.13M the day before. The trigger is now the batch's ROWS, at the size
+#: the 100-market batch used to be, so a failed flush carries what it did.
+FLUSH_ROWS = 100_000
+#: Enumerated markets a batch may carry whatever its rows: the bound on the
+#: Gamma rows, stats rows and sweep-log rows of skipped markets, and (with
+#: `FLUSH_ROWS`) on the fetching a kill loses -- ~22 min of a quiet open
+#: segment at 1.3 s a market, refetched by the next run.
+FLUSH_MARKETS = 1000
 LOCK_FILE = "data/writer.lock"
 REQUEST_PAUSE_S = 0.25  # CLOB/data-api pacing
 
@@ -126,6 +134,15 @@ def long_flush_line(
         f"[poly] long flush: held {held:.1f}s after {lock_s:.1f}s queued ({split})"
         f" for {n_prices} prices + {n_trades} trades staged"
         + (f" [by statement: {by_kind}]" if by_kind else "")
+    )
+
+
+def flush_due(batch: dict) -> bool:
+    """Whether the batch is worth a burst: `FLUSH_ROWS` staged price and
+    trade rows, or `FLUSH_MARKETS` enumerated markets."""
+    return (
+        len(batch["prices"]) + len(batch["trades"]) >= FLUSH_ROWS
+        or len(batch["infos"]) >= FLUSH_MARKETS
     )
 
 
@@ -969,7 +986,7 @@ def sweep(
         seg["prices"] += len(batch["prices"]) - n_p
         seg["trades"] += len(batch["trades"]) - n_t
         seg["wall_s"] += wall_m
-        if len(batch["infos"]) >= FLUSH_MARKETS or i == len(markets) - 1:
+        if flush_due(batch) or i == len(markets) - 1:
             t_f = time.monotonic()
             try:
                 _flush(db, batch)
