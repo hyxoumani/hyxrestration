@@ -5701,9 +5701,17 @@ Format: what happened → root cause → error type → prevention tier
      are joined; `walk_extra` on the done line counts what the tail alone
      would have dropped. Rehearsed on 65 closed markets: 0 rows lost, 728
      gained in one capped market, that market's prints since the cutoff
-     equal to the venue's 3,020 (the tail alone: 3,000). Nothing is lost
-     for good -- the venue's window is three years -- so the month behind
-     is a backfill, queued behind the disk. Rule: **when a migration
+     equal to the venue's 3,020 (the tail alone: 3,000). And the reach is
+     wider than closing days or the month since v2: of 24 markets sampled
+     from the 6,584 that hold 3,000+ archived prints, 21 tapes ended
+     inside 50 pages at the venue and 19 of those are longer than the
+     archive's copy (median x1.17, max x10.7; 3 more still paging at
+     50,000), back to 2025-06 -- the venue now serves what v1 refused, so
+     the v1-era samples can be completed too. A first-seen market at the
+     cap gets a walk of its own under `FIRST_SEEN_PAGES` (0 = off;
+     rehearsed at 50 on 65 markets: 92,532 prints -> 754,669, three
+     markets equal to the venue's whole tape). Nothing is lost for good,
+     so what is behind is a backfill, queued behind the disk. Rule: **when a migration
      removes the reason for a limit, the limit is deleted or re-derived
      in the same change; "now ours" is a decision that needs a number.
      And read an aggregate's MAXIMUM against the constants in the code

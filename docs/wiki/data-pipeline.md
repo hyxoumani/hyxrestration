@@ -2391,9 +2391,33 @@ than the cutoff -- the rest of the walk's last page, real prints from below
 the tail's 3,000. Left off for the 12-05 run on purpose: the open
 segment's predictions (status.md) are registered against the code as
 promoted, and nothing is lost for good meanwhile. Turn it on after that
-done line is read. Not done: dropping the closed segment's full tail
-(81.5 min on 12-04) -- only after the audit has a week of zeros; a
-backfill of what the cap dropped since 2026-11-03 (disk first); and
+done line is read.
+
+**A market with no floor (`FIRST_SEEN_PAGES`, 0 = off).** A first-seen
+market whose tail comes back at `TAIL_CAP` is walked from the top of its
+own tape with no cutoff, that many pages at most, and joined
+(`first_deep`, `first_deep_requests/_extra/_cut` on the done line). 4-15
+markets a day meet the cap on first sight (five nightly slots). Rehearsal
+03:16-03:24Z at 50 pages, the same 65 closed markets into an empty
+archive: 92,532 prints with tails only, 754,669 with the walk (x8.2), 0
+rows only in the tails arm, the gain all in the 21 capped markets, 8 of
+them still paging at the bound; three checked against the venue's whole
+tape (4,226 / 4,458 / 5,119 distinct ids): 0 missing, 0 foreign; 731 more
+requests.
+
+**How far the cap reaches (tape probe 12-05 03:10Z).** 6,584 of the
+archive's 209,882 Polymarket markets hold 3,000+ prints (26.1M prints).
+Every 274th by archived count, paged at the venue to the end of its tape
+or 50 pages: of 21 tapes that ended, 19 are longer than the archive's copy
+(median x1.17, max x10.7) and 2 equal it; 3 were still paging at 50,000.
+The venue served prints back to 2025-06-03, markets resolved in 2025
+included, so the v1-era truncations are recoverable as well. Until a
+backfill runs, **a busy Polymarket market's rows in `trades` are a sample
+of its tape, densest at the newest end** -- any volume, VWAP or
+trade-count read of a market holding 3,000+ prints is biased the same way.
+Not done: dropping the closed segment's full tail (81.5 min on 12-04) --
+only after the audit has a week of zeros; the backfill itself (a bounded
+one is ~50k requests and an unknown 1-5 GB: disk first); and
 `polymarket.TAIL_PAGE` stays 500 because that module is in the stream
 daemon's import closure (it moves with a promote that restarts the stream
 anyway).

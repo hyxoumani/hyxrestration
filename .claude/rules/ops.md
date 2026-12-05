@@ -1134,9 +1134,12 @@
   the previous run loses the rest for good under the tail alone (4 of 238
   closings on 12-03, 2,484 prints). `poly_sweep.CLOSED_WALK` (built
   12-05, default False) walks a closing market as well as tailing it;
-  read `tail_since.walk_extra` and `closed_partial` once it is on. Never
-  quote a Polymarket market's archived print count as its tape without
-  checking it against 3,000 a run.
+  read `tail_since.walk_extra` and `closed_partial` once it is on;
+  `FIRST_SEEN_PAGES` (0 = off) does the same for a market with no floor.
+  A market holding 3,000+ prints in `trades` holds a SAMPLE of its tape
+  (19 of 21 probed tapes were longer at the venue, median x1.17, max
+  x10.7): never read volume, VWAP or a trade count off one as if it were
+  the tape.
 - Kalshi's limiter is ONE bucket per host: 600 deep, 200 a second, 50 for
   a candlesticks, batch, trades or events request AND for a `/markets`
   listing the venue has not just served, which prints no header (venues.md,

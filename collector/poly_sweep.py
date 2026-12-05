@@ -479,6 +479,18 @@ CLOSED_WALK = False
 #: burst, and a walk cut short here still keeps what it fetched (the tail is
 #: fetched regardless).
 SINCE_MAX_PAGES_CLOSED = 100
+#: `trades_tail`'s own bound (its `max_offset` default): a tail this long was
+#: cut by the client, not ended by the venue.
+TAIL_CAP = 3000
+#: Pages a market with NO floor (first seen, open or closed) is walked when
+#: its tail comes back at `TAIL_CAP`; 0 leaves it at the tail. No floor means
+#: nothing of its tape is archived, so the walk has no cutoff: it runs to the
+#: end of the tape or this bound. 4-15 markets a day meet the cap on first
+#: sight (five nightly slots, 12-01..12-04), and a sample of 24 markets
+#: holding 3,000+ archived prints, paged at the venue: 21 tapes ended inside
+#: 50 pages, 19 of them longer than the archive's copy (median x1.17, max
+#: x10.7), 3 still paging at 50,000. Set with `CLOSED_WALK`, not before.
+FIRST_SEEN_PAGES = 0
 
 TAIL_MODES = ("since", "full_rotation", "full_new", "full_owed", "full_resolved", "closed_walked")
 
@@ -585,6 +597,10 @@ class TailPlan:
                 "closed_requests",
                 "closed_prints",
                 "closed_partial",
+                "first_deep",
+                "first_deep_requests",
+                "first_deep_extra",
+                "first_deep_cut",
             ),
             0,
         )
@@ -689,6 +705,8 @@ class TailPlan:
         full = [poly.poly_trade_row(t) for t in poly.trades_tail(cond, session=sess)]
         time.sleep(REQUEST_PAUSE_S)
         if walked is None:
+            if b is None and SINCE_WALK and FIRST_SEEN_PAGES and len(full) >= TAIL_CAP:
+                return self._first_deep(sess, cond, full)
             return full
         if b in self.walked_at:
             self._audit(b, cond, walked, full)
@@ -696,6 +714,23 @@ class TailPlan:
         extra = [r for r in walked if r[2] not in have]
         # What the tail's 3,000 cap (or an early stop) would have dropped.
         self.counts["walk_extra"] += len(extra)
+        return full + extra
+
+    def _first_deep(self, sess, cond: str, full: list[tuple]) -> list[tuple]:
+        """A first-seen market whose tail came back at the cap: walk its own
+        tape from the top with no cutoff, `FIRST_SEEN_PAGES` at most, and
+        join what the tail did not hold. The rows are kept however the walk
+        ends; `first_deep_cut` counts the walks the bound ended."""
+        raw, how, n_req = polytail.trades_since([cond], 0, session=sess, max_pages=FIRST_SEEN_PAGES)
+        time.sleep(REQUEST_PAUSE_S)
+        have = {r[2] for r in full}
+        rows = (poly.poly_trade_row(t) for t in raw if t.get("condition_id") == cond)
+        extra = [r for r in rows if r[2] not in have]
+        c = self.counts
+        c["first_deep"] += 1
+        c["first_deep_requests"] += n_req
+        c["first_deep_extra"] += len(extra)
+        c["first_deep_cut"] += how == "deep"
         return full + extra
 
     def block(self) -> dict:

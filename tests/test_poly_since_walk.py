@@ -471,6 +471,85 @@ def test_the_sweep_hands_the_plan_the_closed_markets_it_fetches_and_not_the_skip
     assert seen == {"open": ["open"], "closed": ["fresh"]}
 
 
+# --- a first-seen market at the tail's cap (FIRST_SEEN_PAGES) --------------------
+
+
+def _capped(monkeypatch, pages=50, n_tail=None, how="end"):
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ps, "FIRST_SEEN_PAGES", pages)
+    n_tail = ps.TAIL_CAP if n_tail is None else n_tail
+    tail = [_trade("0xnew", T - i, i) for i in range(n_tail)]
+    deeper = [_trade("0xnew", T - 10_000 - i, 10_000 + i) for i in range(7)]
+    asked: list[tuple] = []
+
+    def since(conds, cutoff, session=None, max_pages=0):
+        asked.append((tuple(conds), cutoff, max_pages))
+        return [*tail[:5], *deeper, _trade("0xother", T, 1)], how, 4
+
+    monkeypatch.setattr(ps.polytail, "trades_since", since)
+    monkeypatch.setattr(ps.poly, "trades_tail", lambda cond, session=None: list(tail))
+    return asked
+
+
+def test_a_first_seen_market_at_the_cap_is_walked_past_it_and_joined(monkeypatch):
+    asked = _capped(monkeypatch)
+    plan = ps.TailPlan(["0xnew"], {}, {}, set(), NOW)
+    rows = plan.tail(None, "0xnew")
+    assert asked == [(("0xnew",), 0, 50)]  # its own tape, no cutoff, the bound
+    ids = [r[2] for r in rows]
+    assert len(ids) == len(set(ids)) == ps.TAIL_CAP + 7
+    assert {r[1] for r in rows} == {"0xnew"}
+    blk = plan.block()
+    got = [blk[k] for k in ("first_deep", "first_deep_requests", "first_deep_extra")]
+    assert got == [1, 4, 7] and blk["first_deep_cut"] == 0
+
+
+def test_a_first_walk_the_bound_ended_keeps_its_rows_and_is_counted(monkeypatch):
+    _capped(monkeypatch, how="deep")
+    plan = ps.TailPlan(["0xnew"], {}, {}, set(), NOW)
+    assert len(plan.tail(None, "0xnew")) == ps.TAIL_CAP + 7
+    assert plan.block()["first_deep_cut"] == 1
+
+
+def test_a_tail_under_the_cap_ended_at_the_venue_and_is_not_walked(monkeypatch):
+    asked = _capped(monkeypatch, n_tail=ps.TAIL_CAP - 1)
+    plan = ps.TailPlan(["0xnew"], {}, {}, set(), NOW)
+    assert len(plan.tail(None, "0xnew")) == ps.TAIL_CAP - 1 and asked == []
+
+
+def test_the_first_walk_ships_off(monkeypatch):
+    assert ps.FIRST_SEEN_PAGES == 0
+    asked = _capped(monkeypatch, pages=0)
+    plan = ps.TailPlan(["0xnew"], {}, {}, set(), NOW)
+    assert len(plan.tail(None, "0xnew")) == ps.TAIL_CAP and asked == []
+
+
+def test_a_market_with_a_floor_whose_batch_fell_back_is_not_walked_from_the_top(monkeypatch):
+    """Its history is archived; the fallback is the tail, as before the walk."""
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ps, "FIRST_SEEN_PAGES", 50)
+    (a,) = _conds(1)
+    asked: list[tuple] = []
+
+    def since(conds, cutoff, session=None, max_pages=0):
+        asked.append(tuple(conds))
+        return [], "stopped", 1
+
+    monkeypatch.setattr(ps.polytail, "trades_since", since)
+    tail = [_trade(a, T - i, i) for i in range(ps.TAIL_CAP)]
+    monkeypatch.setattr(ps.poly, "trades_tail", lambda cond, session=None: list(tail))
+    plan = ps.TailPlan([a], {a: FLOOR}, {}, set(), NOW)
+    assert len(plan.tail(None, a)) == ps.TAIL_CAP
+    assert asked == [(a,)] and plan.block()["first_deep"] == 0
+
+
+def test_the_full_tail_switch_also_turns_the_first_walk_off(monkeypatch):
+    asked = _capped(monkeypatch)
+    monkeypatch.setattr(ps, "SINCE_WALK", False)
+    plan = ps.TailPlan(["0xnew"], {}, {}, set(), NOW)
+    assert len(plan.tail(None, "0xnew")) == ps.TAIL_CAP and asked == []
+
+
 # --- end to end, against a real archive ---------------------------------------
 
 
