@@ -2362,8 +2362,38 @@ unverified, when the last 30 h hold no done line with the block. What the audit
 cannot see is a print the feed served later than the margin and outside
 the tail's own fetch -- the weekly rotation absorbs it, uncounted.
 `segments.open.trades` now counts prints FETCHED by walks and rotation
-tails. Not done: the closed-fetched segment (966 markets, 81.5 min on
-12-04) still takes full tails though most have a floor; and
+tails.
+
+**The closed segment and the 3,000 cap (`CLOSED_WALK`, built 12-05, OFF).**
+`trades_tail`'s 3,000 has been this client's own cap since v2 (the venue
+pages past it: 4,350 prints of one market read in 5 pages, 8,146 in a
+merged walk), and it binds on closing days -- the one fetch a closing
+market ever gets. Of 238 markets that closed between the 12-02 and 12-03
+runs, four came back at exactly 3,000 new prints and the venue still
+serves 109, 1,021, 19 and 1,335 more of theirs from after the 12-02 run's
+start (two controls under the cap: 0 each): 2,484 prints in a day, all
+recoverable while the venue's three-year window holds. With the switch on,
+a closed market the run fetches and that has a floor is walked (batches of
+closed markets only, 100-page bound, rows kept however the walk ends) AND
+tailed, and the two are joined -- the tail stays because this is the
+market's last fetch, so the join can only add. `tail_since` then carries
+`markets.closed_walked`, `closed_batches/_requests/_prints/_partial` and
+`walk_extra` (prints a walk held that the tail did not: the cap's former
+loss, rotation days included); a complete closed walk is audited like a
+rotation one. Rehearsal 03:03-03:06Z on 65 markets closed in the last 3
+days (the top 25 by volume and 40 across the rest), archive rolled back 3
+days: 0 rows only in the tails-only arm, 728 only in the joined arm, all in
+one market whose tail was at the cap; for that market the venue serves
+3,020 distinct prints since the cutoff, the tails-only arm held 3,000 and
+the joined arm 3,020 with 0 missing and 0 foreign; audit 0 missed of
+13,618 on 65 markets; 16 extra requests on 208. 708 of the 728 are OLDER
+than the cutoff -- the rest of the walk's last page, real prints from below
+the tail's 3,000. Left off for the 12-05 run on purpose: the open
+segment's predictions (status.md) are registered against the code as
+promoted, and nothing is lost for good meanwhile. Turn it on after that
+done line is read. Not done: dropping the closed segment's full tail
+(81.5 min on 12-04) -- only after the audit has a week of zeros; a
+backfill of what the cap dropped since 2026-11-03 (disk first); and
 `polymarket.TAIL_PAGE` stays 500 because that module is in the stream
 daemon's import closure (it moves with a promote that restarts the stream
 anyway).

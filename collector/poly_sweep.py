@@ -463,7 +463,24 @@ FULL_TAIL_EVERY_DAYS = 7
 #: fetched after the walk, and a print lands in the feed up to minutes late.
 AUDIT_SETTLE_S = 600
 
-TAIL_MODES = ("since", "full_rotation", "full_new", "full_owed", "full_resolved")
+#: A CLOSED market the run still fetches (first seen closed) is walked as
+#: well as tailed, and the two are joined. The tail's 3,000 is THIS client's
+#: cap since v2 (the venue pages past it) and it binds on the busiest closing
+#: days, the one fetch such a market ever gets: of 238 markets that closed
+#: between the 12-02 and 12-03 runs, four came back at exactly 3,000 new
+#: prints and the venue still serves 109, 1,021, 19 and 1,335 more of theirs
+#: from after the 12-02 run's start (two controls under the cap: 0). The walk
+#: has no such cap. The tail stays -- this is the market's last fetch, with
+#: no rotation day behind it -- so the join can only add prints. False (the
+#: default until the open segment's first production run is read) leaves the
+#: closed segment as it was.
+CLOSED_WALK = False
+#: Pages one merged walk of CLOSED markets may take: a closing day is a
+#: burst, and a walk cut short here still keeps what it fetched (the tail is
+#: fetched regardless).
+SINCE_MAX_PAGES_CLOSED = 100
+
+TAIL_MODES = ("since", "full_rotation", "full_new", "full_owed", "full_resolved", "closed_walked")
 
 
 def tail_mode(cond: str, floor, last_stop, resolved: set[str], day: int) -> str:
@@ -534,14 +551,21 @@ class TailPlan:
     member, inside that market's fetch -- so the outage pause covers it --
     and its rows wait, as store rows keyed by market, for the others. A walk
     that did not reach its cutoff (`stopped`, `deep`) sends every member to
-    its own full tail. A market outside the plan (the closed segment, or a
-    plan built with no floors) takes the full tail, as before 2026-12-05.
+    its own full tail. A market outside the plan (a closed market with no
+    floor, or a plan built with no floors) takes the full tail, as before
+    2026-12-05.
+
+    `closed` (under `CLOSED_WALK`) are the closed markets the run fetches:
+    one with a floor is walked in a batch of closed markets AND tailed, and
+    the walk's rows are kept whatever way the walk ended -- they are real
+    prints and the tail is this market's answer either way.
     """
 
-    def __init__(self, conds, floors, stops, resolved, now: datetime) -> None:
+    def __init__(self, conds, floors, stops, resolved, now: datetime, closed=()) -> None:
         self.modes: dict[str, str] = {}
         self.batch_of: dict[str, int] = {}
         self.batches: list[tuple[int, list[str]]] = []
+        self.closed_batches: set[int] = set()
         self.rows: dict[int, dict[str, list[tuple]] | None] = {}
         self.walked_at: dict[int, float] = {}
         self.counts: dict[str, int] = dict.fromkeys(
@@ -556,6 +580,11 @@ class TailPlan:
                 "audit_markets",
                 "audit_prints",
                 "audit_missed",
+                "walk_extra",
+                "closed_batches",
+                "closed_requests",
+                "closed_prints",
+                "closed_partial",
             ),
             0,
         )
@@ -569,29 +598,51 @@ class TailPlan:
             self.modes[cond] = mode
             if mode not in ("since", "full_rotation"):
                 continue
-            b = filling.get(floor)
-            if b is None or len(self.batches[b][1]) >= polytail.SINCE_BATCH:
-                cutoff = int(floor.replace(tzinfo=UTC).timestamp()) - SINCE_MARGIN_S
-                self.batches.append((cutoff, []))
-                b = filling[floor] = len(self.batches) - 1
-            self.batches[b][1].append(cond)
-            self.batch_of[cond] = b
+            self._enlist(cond, floor, filling, closed=False)
+        for cond in closed if SINCE_WALK and CLOSED_WALK else ():
+            floor = floors.get(cond)
+            if not cond or cond in self.modes or floor is None:
+                continue
+            self.modes[cond] = "closed_walked"
+            self._enlist(cond, floor, filling, closed=True)
+
+    def _enlist(self, cond: str, floor, filling: dict, *, closed: bool) -> None:
+        """Put `cond` in the open batch for its floor and kind, opening one
+        when there is none or it is full. Closed markets batch apart: their
+        walk has its own page bound and its own counters."""
+        b = filling.get((floor, closed))
+        if b is None or len(self.batches[b][1]) >= polytail.SINCE_BATCH:
+            cutoff = int(floor.replace(tzinfo=UTC).timestamp()) - SINCE_MARGIN_S
+            self.batches.append((cutoff, []))
+            b = filling[(floor, closed)] = len(self.batches) - 1
+            if closed:
+                self.closed_batches.add(b)
+        self.batches[b][1].append(cond)
+        self.batch_of[cond] = b
 
     def _walk(self, sess, b: int) -> None:
         cutoff, conds = self.batches[b]
         t_walk = time.time()
+        closed = b in self.closed_batches
         raw, how, n_req = polytail.trades_since(
-            conds, cutoff, session=sess, max_pages=SINCE_MAX_PAGES
+            conds,
+            cutoff,
+            session=sess,
+            max_pages=SINCE_MAX_PAGES_CLOSED if closed else SINCE_MAX_PAGES,
         )
         time.sleep(REQUEST_PAUSE_S)
         c = self.counts
-        c["batches"] += 1
-        c["requests"] += n_req
-        if how not in ("cutoff", "end"):
+        tag = "closed_" if closed else ""
+        c[f"{tag}batches"] += 1
+        c[f"{tag}requests"] += n_req
+        complete = how in ("cutoff", "end")
+        if not complete and not closed:
             c[f"fallback_{how}"] += 1
             c["fallback_markets"] += len(conds)
             self.rows[b] = None
             return
+        if not complete:
+            c["closed_partial"] += 1
         by: dict[str, list[tuple]] = {cond: [] for cond in conds}
         for t in raw:
             mine = by.get(t.get("condition_id") or "")
@@ -599,9 +650,10 @@ class TailPlan:
                 c["foreign_rows"] += 1
             else:
                 mine.append(poly.poly_trade_row(t))
-        c["prints"] += len(raw)
+        c[f"{tag}prints"] += len(raw)
         self.rows[b] = by
-        self.walked_at[b] = t_walk
+        if complete:  # only a walk that reached its cutoff is audited
+            self.walked_at[b] = t_walk
 
     def _audit(self, b: int, cond: str, walked: list[tuple], full: list[tuple]) -> None:
         lo = datetime.fromtimestamp(self.batches[b][0], tz=UTC)
@@ -638,9 +690,13 @@ class TailPlan:
         time.sleep(REQUEST_PAUSE_S)
         if walked is None:
             return full
-        self._audit(b, cond, walked, full)
+        if b in self.walked_at:
+            self._audit(b, cond, walked, full)
         have = {r[2] for r in full}
-        return full + [r for r in walked if r[2] not in have]
+        extra = [r for r in walked if r[2] not in have]
+        # What the tail's 3,000 cap (or an early stop) would have dropped.
+        self.counts["walk_extra"] += len(extra)
+        return full + extra
 
     def block(self) -> dict:
         """The done line's `tail_since`: open markets by mode, then the walk."""
@@ -799,9 +855,11 @@ def sweep(
     # OTHER population, the markets it fetches.
     closed_ids = {c for m, c in zip(markets, ids, strict=True) if m.get("closed")}
     skipped_ids = {c for c in closed_ids if c in resolved}
-    # The open segment only: a closed market's fetch is its last, and takes
-    # the full tail.
-    plan = TailPlan(ids[:n_open], floors, stops, resolved, now)
+    # The open segment is walked INSTEAD of tailed; a closed market's fetch
+    # is its last and keeps the full tail (joined with a walk under
+    # `CLOSED_WALK`).
+    fetched_closed = [c for c in ids[n_open:] if c in closed_ids and c not in skipped_ids]
+    plan = TailPlan(ids[:n_open], floors, stops, resolved, now, closed=fetched_closed)
     print(f"[poly] tail plan: {json.dumps(plan.block()['markets'])}", flush=True)
 
     for i, m in enumerate(markets):

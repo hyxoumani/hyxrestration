@@ -5678,6 +5678,36 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+279. **2026-12-05 03:00Z -- the tail's 3,000-print cap outlived the
+     server that imposed it, as a default argument** (class: a limit
+     inherited from a retired constraint -- #154's migration kept the
+     number and wrote down that it was now ours, which is the moment a
+     constraint becomes a choice and nobody chose). v1's data-api served
+     the last 3,000 prints of a market and no more. v2 (2026-11-03) pages
+     past it, and `trades_tail` kept `max_offset=3000` with the docstring
+     "v2 pages past it, so the cap is now this function's". For a month
+     the cap dropped prints the venue was serving, on exactly the fetch
+     that cannot be repeated: a market's closing run, after which
+     `poly_resolved_complete` skips it for good. Measured on two backup
+     slots and 24 requests: of 238 markets that closed between the 12-02
+     and 12-03 runs, four added exactly 3,000 prints and the venue holds
+     109, 1,021, 19 and 1,335 more from after the 12-02 run's start --
+     2,484 in one day (two controls under the cap: 0 and 0). Found by
+     asking #278's late-print question of the closed segment and reading
+     `max(added per market) = 3000` in the answer: a maximum sitting on a
+     round constant. Fix, built and rehearsed, OFF until the open
+     segment's first run is read (`poly_sweep.CLOSED_WALK`): a closing
+     market is walked since its last fetch as well as tailed and the two
+     are joined; `walk_extra` on the done line counts what the tail alone
+     would have dropped. Rehearsed on 65 closed markets: 0 rows lost, 728
+     gained in one capped market, that market's prints since the cutoff
+     equal to the venue's 3,020 (the tail alone: 3,000). Nothing is lost
+     for good -- the venue's window is three years -- so the month behind
+     is a backfill, queued behind the disk. Rule: **when a migration
+     removes the reason for a limit, the limit is deleted or re-derived
+     in the same change; "now ours" is a decision that needs a number.
+     And read an aggregate's MAXIMUM against the constants in the code
+     that produced it: a max equal to a cap is the cap binding.**
 278. **2026-12-05 02:40Z -- the poly sweep fetched every open market's
      whole trade tail every day to insert the ~3% of it that was new**
      (class: #277's, asked of the other sweep -- and an ABSORBER read as

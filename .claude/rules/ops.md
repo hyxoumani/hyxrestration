@@ -1129,6 +1129,14 @@
   `collector/venues/polymarket_tail.py` because `polymarket.py` is in the
   stream daemon's import closure: client code for a batch unit goes in a
   module the daemons do not import, or the promote restarts the stream.
+- `trades_tail`'s 3,000 is OUR cap since Data API v2, not the venue's
+  (mistakes #279): a closing market that printed more than 3,000 since
+  the previous run loses the rest for good under the tail alone (4 of 238
+  closings on 12-03, 2,484 prints). `poly_sweep.CLOSED_WALK` (built
+  12-05, default False) walks a closing market as well as tailing it;
+  read `tail_since.walk_extra` and `closed_partial` once it is on. Never
+  quote a Polymarket market's archived print count as its tape without
+  checking it against 3,000 a run.
 - Kalshi's limiter is ONE bucket per host: 600 deep, 200 a second, 50 for
   a candlesticks, batch, trades or events request AND for a `/markets`
   listing the venue has not just served, which prints no header (venues.md,

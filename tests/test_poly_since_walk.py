@@ -344,8 +344,131 @@ def test_a_rotation_day_market_is_walked_and_tailed_and_the_two_are_compared(mon
         "full_new": 0,
         "full_owed": 0,
         "full_resolved": 0,
+        "closed_walked": 0,
     }
+    assert blk["walk_extra"] == 1  # what the tail's cap would have dropped
     assert "since-walk AUDIT" in capsys.readouterr().out
+
+
+# --- the closed segment: walked AND tailed (CLOSED_WALK) ------------------------
+
+
+def _closed_plan(monkeypatch, how="cutoff", flag=True):
+    """One open market and one closed, same floor; the closed one's walk
+    holds a print its (capped) tail does not."""
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ps, "CLOSED_WALK", flag)
+    (o,) = _conds(1)
+    k = "0xclosed"
+    asked: list[tuple] = []
+    tails: list[str] = []
+    in_tail, past_cap = _trade(k, CUTOFF + 50, 0), _trade(k, CUTOFF + 40, 1)
+
+    def since(conds, cutoff, session=None, max_pages=0):
+        asked.append((tuple(conds), max_pages))
+        return ([in_tail, past_cap] if conds == [k] else []), how, 3
+
+    monkeypatch.setattr(ps.polytail, "trades_since", since)
+    monkeypatch.setattr(
+        ps.poly,
+        "trades_tail",
+        lambda cond, session=None: tails.append(cond) or ([in_tail] if cond == k else []),
+    )
+    plan = ps.TailPlan([o], {o: FLOOR, k: FLOOR}, {}, set(), NOW, closed=[k, "0xno-floor"])
+    return plan, o, k, asked, tails
+
+
+def test_a_closed_market_is_walked_in_a_batch_of_its_own_and_tailed_and_joined(monkeypatch):
+    plan, o, k, asked, tails = _closed_plan(monkeypatch)
+    rows = plan.tail(None, k)
+    assert asked == [((k,), ps.SINCE_MAX_PAGES_CLOSED)]  # not in the open market's batch
+    assert tails == [k]
+    assert sorted(r[2] for r in rows) == sorted({r[2] for r in rows}) and len(rows) == 2
+    blk = plan.block()
+    assert blk["markets"]["closed_walked"] == 1
+    assert (blk["closed_batches"], blk["closed_requests"], blk["closed_prints"]) == (1, 3, 2)
+    assert blk["walk_extra"] == 1
+    assert (blk["batches"], blk["requests"], blk["prints"]) == (0, 0, 0)  # the open walk's own
+
+
+@pytest.mark.parametrize("how", ["stopped", "deep"])
+def test_a_closed_walk_cut_short_keeps_its_prints_and_is_not_audited(monkeypatch, how):
+    """The rows are real prints and the tail is fetched regardless: nothing
+    falls back, and a partial walk is no witness."""
+    plan, o, k, asked, tails = _closed_plan(monkeypatch, how=how)
+    assert len(plan.tail(None, k)) == 2
+    blk = plan.block()
+    assert (blk["closed_partial"], blk["walk_extra"]) == (1, 1)
+    assert (blk["fallback_markets"], blk["audit_markets"]) == (0, 0)
+
+
+def test_a_closed_market_with_no_floor_takes_the_tail_alone(monkeypatch):
+    plan, o, k, asked, tails = _closed_plan(monkeypatch)
+    assert plan.tail(None, "0xno-floor") == []
+    assert asked == [] and tails == ["0xno-floor"]
+
+
+def test_with_the_switch_off_the_closed_segment_is_as_it_was(monkeypatch):
+    plan, o, k, asked, tails = _closed_plan(monkeypatch, flag=False)
+    assert len(plan.tail(None, k)) == 1  # the tail's rows, nothing joined
+    assert asked == [] and tails == [k]
+    assert plan.closed_batches == set() and plan.block()["markets"]["closed_walked"] == 0
+
+
+def test_the_switch_ships_off():
+    """Flipped by hand once the open segment's first production run is read."""
+    assert ps.CLOSED_WALK is False
+
+
+def test_the_sweep_hands_the_plan_the_closed_markets_it_fetches_and_not_the_skipped(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    markets = [
+        {"conditionId": "open", "closed": False},
+        {"conditionId": "done", "closed": True},
+        {"conditionId": "fresh", "closed": True},
+    ]
+
+    class _Store:
+        def poly_price_watermarks(self):
+            return {}
+
+        def poly_resolved_complete(self):
+            return {"done"}
+
+        def close(self):
+            pass
+
+    seen: dict = {}
+    real = ps.TailPlan
+
+    def plan(conds, floors, stops, resolved, now, closed=()):
+        seen.update(open=list(conds), closed=list(closed))
+        return real(conds, floors, stops, resolved, now, closed=closed)
+
+    def fake_flush(db, batch):
+        for key in ("infos", "stats", "prices", "trades", "tail_stops", "swept"):
+            batch[key] = []
+
+    monkeypatch.setattr(ps, "TailPlan", plan)
+    monkeypatch.setattr(
+        ps.poly,
+        "iter_markets_by_volume",
+        lambda *a, **k: [m for m in markets if m["closed"] == bool(k.get("closed"))],
+    )
+    monkeypatch.setattr(ps.poly, "token_pair", lambda m: ("y", "n"))
+    monkeypatch.setattr(ps.poly, "gamma_market_info", lambda m: (m["conditionId"],))
+    monkeypatch.setattr(ps.poly, "prices_history_range", lambda *a, **k: [])
+    monkeypatch.setattr(ps.poly, "price_rows", lambda *a, **k: [])
+    monkeypatch.setattr(ps.poly, "trades_tail", lambda cond, session=None: [])
+    monkeypatch.setattr(ps.poly, "take_tail_stops", lambda: [])
+    monkeypatch.setattr(ps, "_flush", fake_flush)
+    monkeypatch.setattr(ps, "_open", lambda db: _Store())
+    monkeypatch.setattr(ps, "note_holder", lambda path: None)
+    monkeypatch.setattr(ps, "LOCK_FILE", str(tmp_path / "writer.lock"))
+    ps.sweep("unused.duckdb", min_volume=0.0)
+    assert seen == {"open": ["open"], "closed": ["fresh"]}
 
 
 # --- end to end, against a real archive ---------------------------------------
