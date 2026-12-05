@@ -5301,6 +5301,11 @@ POLY_SINCE_AUDIT_LOOKBACK_H = 30.0
 #: the merged request is being refused and the run is back on its old wall
 #: with nothing but this line to say so.
 POLY_SINCE_FALLBACK_FRAC = 0.5
+#: Batched tokens past which a run with NO audited token is a silent witness:
+#: one market in seven is on its rotation day, so 100 tokens (50 markets)
+#: with none audited is a 1-in-2,000 day by chance, and a smoke run of a few
+#: markets is not judged.
+POLY_PRICE_AUDIT_MIN_TOKENS = 100
 _POLY_SINCE_SECTION = "poly-since-audit"
 
 
@@ -5318,6 +5323,60 @@ def poly_since_blocks(text: str) -> list[tuple[datetime | None, dict]]:
     return out
 
 
+def poly_price_block(text: str) -> dict | None:
+    """The `prices_batch` block of the newest poly done line that carries a
+    `tail_since` block -- the line `qa_poly_since_audit` judges -- or None
+    when that run asked every token singly (`poly_sweep.PRICES_BATCH` off)."""
+    blk = None
+    for line in text.splitlines():
+        d = _DONE_RE.search(line)
+        done = _parse_done(d.group(1)) if d else None
+        since = done.get("tail_since") if done else None
+        if isinstance(since, dict) and isinstance(since.get("markets"), dict):
+            got = done.get("prices_batch")
+            blk = got if isinstance(got, dict) else None
+    return blk
+
+
+def _price_batch_faults(blk: dict) -> tuple[list[str], str]:
+    """`(faults, detail)` for a run's `prices_batch` block: the price plan's
+    own rotation-day audit (a token asked in a batch AND singly), read the
+    way the tail's is. A point the batch dropped sits below the next run's
+    watermark, so nothing re-reads it: `audit_missed` is the only witness."""
+
+    def n(key: str) -> int:
+        v = blk.get(key)
+        return int(v) if isinstance(v, int | float) else 0
+
+    faults = []
+    if n("audit_missed"):
+        faults.append(
+            f"{n('audit_missed')} of {n('audit_points'):,} price point(s) the single request"
+            f" returned were NOT in the batch's answer ({n('audit_tokens'):,} token(s) audited):"
+            " the batch is dropping points -- set `poly_sweep.PRICES_BATCH = False` and promote"
+        )
+    if n("planned_tokens") and n("fallback_tokens") > POLY_SINCE_FALLBACK_FRAC * n(
+        "planned_tokens"
+    ):
+        faults.append(
+            f"{n('fallback_tokens'):,} of {n('planned_tokens'):,} planned token(s) fell back to"
+            f" single requests ({n('fallback_batches')} batch(es) refused): the run costs what"
+            " it did before the price plan (nothing is lost)"
+        )
+    if n("batched_tokens") >= POLY_PRICE_AUDIT_MIN_TOKENS and not n("audit_tokens"):
+        faults.append(
+            f"{n('batched_tokens'):,} token(s) served from batches and none audited:"
+            " the witness is silent"
+        )
+    detail = (
+        f"prices: {n('batched_tokens'):,} of {n('planned_tokens'):,} planned token(s) from"
+        f" {n('batches'):,} batch request(s), {n('single_tokens'):,} asked singly; audit"
+        f" {n('audit_tokens'):,} token(s), {n('audit_points'):,} point(s),"
+        f" {n('audit_missed')} missed"
+    )
+    return faults, detail
+
+
 def qa_poly_since_audit(text: str | None = None, now: datetime | None = None) -> None:
     """Fail when the poly sweep's since-walk lost a print its own audit saw.
 
@@ -5330,6 +5389,11 @@ def qa_poly_since_audit(text: str | None = None, now: datetime | None = None) ->
     and is walked as well that day, and `audit_missed` counts the tail's
     prints inside the walked window that the walk did not return. Nothing
     read that count but a pass that happened to open the journal; this does.
+
+    Since the price plan (`poly_sweep.PRICES_BATCH`), a done line that
+    carries `prices_batch` is judged on that plan's own audit as well
+    (`_price_batch_faults`); a line without the block asked every token
+    singly and has nothing to judge.
 
     Three more readings ride the same line. `foreign_rows`: the feed served a
     market the request did not name. A majority of walked markets sent back
@@ -5394,6 +5458,14 @@ def qa_poly_since_audit(text: str | None = None, now: datetime | None = None) ->
         f" {n('full_new', modes):,} new, {n('full_owed', modes):,} owed,"
         f" {n('full_resolved', modes):,} resolved"
     )
+    # The same done line's price plan (`poly_sweep.PRICES_BATCH`), when the
+    # run had one: its rotation-day audit is read here for the reason the
+    # tail's is -- nothing else would.
+    prices = poly_price_block(text)
+    if prices is not None:
+        price_faults, price_detail = _price_batch_faults(prices)
+        faults.extend(price_faults)
+        detail = f"{detail}; {price_detail}"
     check(name, not faults, "; ".join([*faults, detail]))
 
 

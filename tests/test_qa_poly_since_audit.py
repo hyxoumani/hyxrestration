@@ -43,10 +43,14 @@ def _block(**over) -> dict:
     return blk
 
 
-def _line(blk: dict | None, at: str = "2026-12-05T08:41:07+0000") -> str:
+def _line(
+    blk: dict | None, at: str = "2026-12-05T08:41:07+0000", prices: dict | None = None
+) -> str:
     done = {"markets": 19300, "errors": 0, "segments": {}}
     if blk is not None:
         done["tail_since"] = blk
+    if prices is not None:
+        done["prices_batch"] = prices
     return f"{at} hyz python[4242]: [poly] done: {json.dumps(done)}"
 
 
@@ -159,3 +163,70 @@ def test_the_daily_run_calls_the_audit_outside_every_archive_section():
         and isinstance(n.value.func, ast.Name)
     ]
     assert "qa_poly_since_audit" in calls
+
+
+# --- the price plan's audit rides the same done line (PRICES_BATCH) -------------
+
+
+def _prices(**over) -> dict:
+    """A clean run's `prices_batch`, built by the PRODUCER (#95)."""
+    markets = [(f"0x{i:05x}", (f"y{i}", f"n{i}")) for i in range(140)]
+    wms = {t: datetime(2026, 12, 4, 9, 0) for _, pair in markets for t in pair}
+    blk = ps.PricePlan(markets, wms, NOW).block()
+    assert blk["planned_tokens"] == 280 and blk["audit_missed"] == 0
+    blk.update(batches=14, batched_tokens=280, points=5600, audit_tokens=40, audit_points=800)
+    blk.update(over)
+    return blk
+
+
+def test_a_line_with_no_price_block_is_judged_on_the_walk_alone(capsys):
+    qa.qa_poly_since_audit(_line(_block()), NOW)
+    out = capsys.readouterr().out
+    assert out.startswith("PASS") and "prices:" not in out
+
+
+def test_a_clean_price_audit_passes_and_says_what_it_audited(capsys):
+    qa.qa_poly_since_audit(_line(_block(), prices=_prices()), NOW)
+    out = capsys.readouterr().out
+    assert out.startswith("PASS") and qa._failures == []
+    assert "prices: 280 of 280 planned token(s) from 14 batch request(s), 0 asked singly" in out
+    assert "audit 40 token(s), 800 point(s), 0 missed" in out
+
+
+def test_a_price_point_the_batch_dropped_fails_and_names_the_switch(capsys):
+    qa.qa_poly_since_audit(_line(_block(), prices=_prices(audit_missed=2)), NOW)
+    out = capsys.readouterr().out
+    assert out.startswith("FAIL") and qa._failures == [NAME]
+    assert "2 of 800 price point(s)" in out and "PRICES_BATCH = False" in out
+
+
+def test_most_planned_tokens_falling_back_is_a_cost_alarm_and_a_few_are_not(capsys):
+    qa.qa_poly_since_audit(
+        _line(_block(), prices=_prices(fallback_tokens=140, fallback_batches=7)), NOW
+    )
+    assert capsys.readouterr().out.startswith("PASS")
+    qa.qa_poly_since_audit(
+        _line(_block(), prices=_prices(fallback_tokens=141, fallback_batches=8)), NOW
+    )
+    out = capsys.readouterr().out
+    assert out.startswith("FAIL") and "141 of 280 planned token(s) fell back" in out
+
+
+def test_batched_tokens_with_none_audited_is_a_silent_witness_but_a_smoke_run_is_not(capsys):
+    qa.qa_poly_since_audit(_line(_block(), prices=_prices(audit_tokens=0, audit_points=0)), NOW)
+    out = capsys.readouterr().out
+    assert out.startswith("FAIL") and "none audited" in out
+    small = _prices(
+        audit_tokens=0, audit_points=0, batched_tokens=qa.POLY_PRICE_AUDIT_MIN_TOKENS - 1
+    )
+    qa.qa_poly_since_audit(_line(_block(), prices=small), NOW)
+    assert capsys.readouterr().out.startswith("PASS")
+
+
+def test_the_price_block_read_is_the_newest_judged_lines_not_an_older_runs():
+    old = _line(_block(), at="2026-12-04T09:32:43+0000", prices=_prices(audit_missed=5))
+    new = _line(_block(), at="2026-12-05T08:46:27+0000")
+    assert qa.poly_price_block(old + "\n" + new) is None
+    assert qa.poly_price_block(new + "\n" + old)["audit_missed"] == 5
+    # A done line with no `tail_since` is not the judged line and lends no block.
+    assert qa.poly_price_block(_line(None, prices=_prices())) is None
