@@ -2492,6 +2492,29 @@ as multisets, 0 only in either arm; audit 0 missed of 10,417 points.
 At 12-05's counts that is ~150 batch requests + ~85 audited tokens' 425
 singles for 2,960 -- about 18 min of the run.
 
+**The settled audit (`collector/settled_audit.py`, built 12-05, by hand;
+mistakes #282).** The Kalshi sweep's per-series listing is by close time
+from a watermark and filtered to `settled`, so a market that settles after
+a later-closing sibling was swept is below the watermark for good. The
+reconcile's trade-wire census repairs those that traded, two days later
+and inside its request budget; those that never traded are on no wire. The
+venue's `/markets` also filters on settlement time with no series
+(`min_settled_ts`, `max_settled_ts`, `mve_filter=exclude`; contract in
+[venues](venues.md)), so the audit walks everything that settled in a
+window, hour by hour, and flags a market of a swept series that was
+settled 10 min before the series' newest completed sweep, has no
+`trades_swept` row and no `markets` row, and closes at or below the
+series' watermark (or the series has none). `--commit` runs
+`sweep_series(refetch_from=close, refetch_to=close)` per distinct close
+time: the sweep's own repair, watermark neither read nor moved. A day of
+window is ~105 requests and one ~0.35 s read-only hold. First run 12-05
+15:09Z over 34 h: 133,968 settled, 74 never listed (KXSILVERH 71,
+KXMISOINDM 3), repaired. The same walk proves a series EMPTY -- on the
+rehearsed day 4,588 of 4,901 series had nothing settle, and none of the
+285 the sweep found markets in was absent from it -- which is the lever
+on the sweep's small class (153.8 of 311.3 min on 12-05, one listing
+request per series); not built.
+
 **The tape backfill (`collector/poly_tape_backfill.py`, built 12-05, by
 hand, NOT yet run).** Counts the population on the newest backup slot
 (`--min-prints/--max-prints`, default exactly 3,000: 4,297 markets on the

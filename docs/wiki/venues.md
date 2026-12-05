@@ -160,6 +160,19 @@ markets/candles are unrecoverable. Streams are unrecoverable everywhere.
   14-day batch requests return a token's 62 days as the single chunked
   path does: 123 of 123 tokens (3 probed, 120 through the plan's
   rehearsal, 66,301 points).
+- **Kalshi `/markets` lists by SETTLEMENT time across all series**
+  (probed 2026-12-05, 7 + 135 + 149 requests): `status=settled` with
+  `min_settled_ts` / `max_settled_ts` (epoch s, inclusive) and no
+  `series_ticker` answers 1,000 rows a page under a cursor in 0.05-0.15 s;
+  every row's `settlement_ts` was inside the 10 minutes asked (2,500 rows),
+  so the parameter is applied, not ignored. `min_close_ts` / `max_close_ts`
+  work the same way with no series (one hour: 3,124 rows, 4 requests, a
+  superset of the 2,512 the per-series sweep archived for it). Rows carry
+  no `series_ticker`; the series is the ticker up to its first hyphen
+  (2,558 of 2,558 against the archive). No rate-limit header; two 429s in
+  135 requests at one a second. ~3,100-4,500 markets settle an hour with
+  `mve_filter=exclude`, most 2-4 min after close (p50 164 s, p99 243 s in
+  one window) -- and some 9 h to 3.5 d after (mistakes #282).
 - **Gamma 500s on the LAST page of a long keyset chain** instead of
   returning `next_cursor: null`. Triggered by the walk's own volume
   FLOOR, not by the clock and not by the page index — banded probes

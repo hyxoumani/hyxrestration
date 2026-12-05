@@ -5678,6 +5678,60 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+282. **2026-12-05 15:00Z -- the Kalshi sweep's watermark assumes markets
+     settle in the order they close, and steps over the ones that do
+     not** (class: EXP-931's range loss, by a door that fix left open --
+     a resume point taken from the rows a FILTERED listing returned is a
+     claim that nothing below it can still pass the filter). The sweep
+     lists one series at a time with `status=settled`, by close time from
+     the series' watermark, and sets the watermark to the newest close it
+     saw. On 2026-12-04 the 71 markets of `KXSILVERH-26DEC0401` closed at
+     06:00Z and settled at 15:26:29Z, 9.4 h later; the sweep reached the
+     series at 14:47Z, took the settled markets closing up to 14:00Z and
+     moved the watermark there. The 12-05 run asked from 14:00:01Z. The
+     archive's KXSILVERH markets by close hour for 12-04 read 00..05 and
+     07..21: the 06Z hour was never listed. A series with no watermark
+     has the same hole
+     at its `--days 2` floor (`KXMISOINDM`: closed 12-01 04:59Z, settled
+     12-04 17:16Z, the next sweep's floor 12-03 09:29Z, logged `no
+     settled markets`). The sweep's own record cannot see it: `errors
+     0`, the row `ok`, the watermark advancing. `collector.reconcile`
+     sees the half that TRADED -- its census is the trade wire against
+     the archive, after a two-day grace and inside a request budget (508
+     in scope at 12-05 10:05Z, 75 processed a run) -- and I wrote "nothing
+     could see it" into this entry before reading that module's first
+     paragraph; corrected before the commit. The half that never traded
+     is on no wire: 58 of the first run's 74, quote candles only, gone at
+     the venue's purge with no witness. Found by accident of method -- a
+     probe for
+     a cheaper enumeration (one all-series listing instead of 4,860
+     per-series ones) was compared against the archive in BOTH
+     directions, and the direction nobody needed for the cost question
+     (listed and not archived) had 566 rows in one hour; sorting those
+     into by-design (excluded categories), owed-tomorrow (an errored
+     series) and unexplained left the unexplained. The witness is the
+     venue's own: `/markets` filters on settlement time across all
+     series (`min_settled_ts`/`max_settled_ts`; probed, every row's
+     `settlement_ts` inside the 10 minutes asked). `python -m
+     collector.settled_audit` walks what settled in a window (~4 requests
+     an hour), and a market of a swept series that was settled before the
+     series' newest sweep, has no `trades_swept` row, was never listed
+     and sits at or below the watermark (or the series has none) is one
+     the sweep will not ask for again; `--commit` hands each close time
+     to the sweep's own below-watermark repair. First run, 34 h to 15:09Z:
+     133,968 markets settled, **74 never listed in 2 series, 16 of them
+     traded**; repaired at 15:11Z (71 + 7 markets, 1,966 candles, the
+     watermarks untouched, the archive held 0.39 s). 16 tests, 18 of 18
+     landed mutants. NOT done: the audit is by hand -- it is not yet a
+     step of the daily sweep or a QA check, and the days before 12-04 are
+     being read as this is written (status.md). Rule: **a watermark over
+     a listing that filters on a state (`settled`) is sound only if rows
+     enter that state in watermark order; when the venue offers the
+     state's own timestamp, enumerate by that and keep the watermark for
+     cost only. And when comparing a new enumeration to an old one,
+     classify BOTH difference sets to zero -- the half that does not
+     bear on the question you came with is where the old one's holes
+     are.**
 281. **2026-12-05 14:45Z -- `first ENOSPC in 0.6 d at the window's
      largest dip (10 GB)` for a day, and the 10 GB was a rise** (class:
      #214 again, one threshold down -- a fix that borrowed another

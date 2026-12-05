@@ -1119,6 +1119,22 @@
   market and loses nothing. Every wall figure in the wiki dated before
   12-05 is in the old unit; before budgeting around a measured rate, name
   the unit the venue charges in.
+- The Kalshi sweep's watermark steps over a market that settles AFTER a
+  later-closing sibling was swept (mistakes #282: `KXSILVERH-26DEC0401`,
+  closed 06:00Z, settled 15:26Z, the watermark already at 14:00Z; 74
+  markets in 34 h, 58 of them untraded -- the traded ones `collector.
+  reconcile` repairs from the trade wire after its two-day grace, the
+  untraded ones nothing else sees). `python -m collector.settled_audit
+  --hours 30` walks
+  everything that settled in the window across all series (~4 requests an
+  hour of window at 1 a second, the archive held under half a second) and
+  prints each never-listed market's series with the repair command;
+  `--commit` runs the sweep's below-watermark repair for each. By hand
+  until it is a step of the sweep: run it after the Kalshi sweep's done
+  line, never inside 04:15Z-11:30Z, and read `missed` on its done line --
+  `tape_owed` is the trade pass's (a market listed whose tape request was
+  refused), `above_watermark` an errored or truncated series' own resume.
+  The venue purges at ~60 days: a hole older than that is gone.
 - The poly sweep walks an OPEN market's prints since the run that last
   fetched it, 20 markets to a merged request, since 2026-12-05
   (`poly_sweep.SINCE_WALK`, mistakes #278). Read `[poly] tail plan:` and
