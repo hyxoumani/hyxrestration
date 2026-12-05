@@ -1535,7 +1535,16 @@
   crossing (12-01 15:31Z, mistakes #262); fixed 16:08Z -- `[breadth]
   skipped: archive disk FULL`, exit 75, and the sweep's `SKIPPED` /
   25-min wait / `ABORT`. The by-hand tools on `writer_burst` (backfill,
-  reconcile, the poly repair tools) still traceback on it. Tests never
+  reconcile, the poly repair tools) still traceback on it. Until
+  2026-12-05 the daily trade pass (06:35Z) and signals pull (04:40Z) had
+  NO floor at all -- they take the flock by hand and attach through
+  `held_open` (mistakes #283); now `[tradepass] SKIPPED: archive disk
+  FULL` / `[signals] SKIPPED: ...`, exit 75, nothing lost (unflushed
+  markets stay pending; the signals watermark is the archive's). A new
+  unit that attaches `hyxlab.duckdb` read-write asks
+  `diskfloor.refuse_below_floor` inside its flock before the attach;
+  `tests/test_batch_writers_disk_floor.py` derives the units from
+  `scripts/systemd` and fails one that does not. Tests never
   read the host's disk (`tests/conftest.py`, pinned outside `monkeypatch`
   because `monkeypatch.undo()` is wholesale). The
   03:30Z backup scans its staged copy before replacing a slot: `[backup]

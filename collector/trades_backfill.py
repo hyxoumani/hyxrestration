@@ -24,6 +24,7 @@ from pathlib import Path
 import requests
 
 from collector.venues import kalshi
+from hyxlab.diskfloor import DiskFloorRefused, refuse_below_floor
 from hyxlab.lockid import instance_lock_or_reason, note_holder
 from hyxlab.store import attach_wait_block, attach_wait_line, held_open, reset_attach_waits
 
@@ -74,6 +75,9 @@ def _flush(db: str, batch: list[tuple[str, list[tuple], str]]) -> int:
         # every burst's seconds are a capture cycle's exposure; the run's
         # total prints after the done line (mistakes #96/#102 shape).
         try:
+            # Before the attach, inside the flock: under the floor a
+            # checkpoint can be cut off mid-block (mistakes #257, #283).
+            refuse_below_floor(db)
             with held_open(db) as store:
                 for market_id, rows, status in batch:
                     inserted += store.insert_trades(rows)
@@ -124,6 +128,7 @@ def mark_proven_empty(db: str) -> int:
         fcntl.flock(lock, fcntl.LOCK_EX)
         note_holder(LOCK_FILE)
         try:
+            refuse_below_floor(db)
             with held_open(db) as store:
                 row = store.conn.execute(
                     f"INSERT OR REPLACE INTO trades_swept {PROVEN_EMPTY_SQL}",
@@ -153,6 +158,29 @@ def pending_markets(db: str) -> list[str]:
             " ORDER BY m.close_time ASC"
         ).fetchall()
     return [r[0] for r in rows]
+
+
+def cli() -> None:
+    """`main`, and a write the disk floor refused ends the pass as a SKIP.
+
+    Until 2026-12-05 this unit's three write attaches -- the schema burst,
+    the proven-empty mark, every flush -- went to `data/hyxlab.duckdb`
+    with no floor at all (mistakes #283): `hyxlab.diskfloor` was put into
+    `sweep.writer_burst`, the poly flush, the collector, the stream and the
+    shadow on 12-01, and this module takes the flock by hand. Nothing is
+    lost by stopping: a market is marked only in the flush that lands its
+    prints, so every fetched-and-unflushed tape is still pending and the
+    next run refetches it. Exit 75, like every other writer the disk
+    refuses."""
+    try:
+        main()
+    except DiskFloorRefused as e:
+        print(
+            f"[tradepass] SKIPPED: archive disk FULL ({type(e).__name__}: {str(e)[:160]}) --"
+            " nothing was attached; unflushed markets stay pending for the next run",
+            flush=True,
+        )
+        sys.exit(75)
 
 
 def main() -> None:
@@ -189,6 +217,7 @@ def main() -> None:
         fcntl.flock(wlock, fcntl.LOCK_EX)
         note_holder(LOCK_FILE)
         try:
+            refuse_below_floor(args.db)
             with held_open(args.db):
                 pass
         finally:
@@ -298,4 +327,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    cli()

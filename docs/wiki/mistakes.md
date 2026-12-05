@@ -5678,6 +5678,42 @@ Format: what happened → root cause → error type → prevention tier
     useful finding is the class whose count exceeds its stated keep, or
     whose per-day size left the figure the keep was sized on.**
 
+283. **2026-12-05 21:10Z -- two daily writers of `data/hyxlab.duckdb`
+     had no disk floor: `hyxlab-tradepass` (06:35Z) and `hyxlab-signals`
+     (04:40Z)** (class: #96's carve-out by another road -- a guard
+     installed where the failure was SEEN reaches the callers that
+     failed that day, and the population it owes is defined by the
+     resource). `hyxlab.diskfloor` refuses a write burst under 1 GiB free
+     before it attaches, because a checkpoint cut off by ENOSPC tore the
+     file on 11-30 (#257). It went in on 12-01 where the day's failures
+     were: `sweep.writer_burst`, the poly flush, the collector, the
+     stream, the shadow, then breadth. `collector.trades_backfill` and
+     `collector.signals` take `data/writer.lock` by hand and attach
+     through `held_open` -- three read-write attaches a run and one --
+     so neither passes through any of those, and neither had met the
+     floor: the crossings of 12-01 and 12-02 were 15:30Z-18:25Z and
+     these fire at 04:40Z and 06:35Z. Found on 12-05 with the disk at
+     10 GB and falling 1.4 GB an hour, by asking of each unit that fires
+     overnight what it does at the floor and grepping
+     `refuse_below_floor` by module against the units' `ExecStart`. The
+     rule sentence in ops.md said "the by-hand tools ... still
+     traceback", which was read for four days as the whole remainder;
+     a traceback would at least have been a refusal, and these two did
+     not refuse. Fix: the floor is asked inside the flock before each
+     read-write attach (and, in signals, before the first request);
+     `cli` (the unit's entry; `main` stays the body) files a refusal as `[tradepass] SKIPPED: archive disk FULL`
+     / `[signals] SKIPPED: ...`, exit 75. Nothing is lost by stopping --
+     a market is marked only in the flush that lands its prints, and the
+     signals watermark is read from the archive. 9 tests, 11 of 11
+     landed mutants; `tests/test_batch_writers_disk_floor.py` derives
+     the unit modules from `scripts/systemd/*.service` and fails any
+     that holds a read-write `held_open` / `open_retry` and never calls
+     the floor. Rule: **when a guard for a shared resource is installed
+     in response to an incident, enumerate the resource's writers from
+     the units and assert the guard on each -- the callers that failed
+     that day are a sample, and the ones on another clock hour are the
+     ones the sample cannot contain.**
+
 282. **2026-12-05 15:00Z -- the Kalshi sweep's watermark assumes markets
      settle in the order they close, and steps over the ones that do
      not** (class: EXP-931's range loss, by a door that fix left open --

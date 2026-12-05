@@ -49,6 +49,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import json
+import sys
 import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -57,6 +58,7 @@ import duckdb
 import requests
 
 from collector.venues import alfred, gdelt, iem
+from hyxlab.diskfloor import DiskFloorRefused, refuse_below_floor
 from hyxlab.lockid import note_holder
 from hyxlab.models import EconVintage, NewsItem
 from hyxlab.store import Store, attach_wait_block, attach_wait_line, held_open, reset_attach_waits
@@ -236,6 +238,27 @@ def fetch_gdelt(
     return items, missing
 
 
+def cli() -> None:
+    """`main`, and a write the disk floor refused ends the pull as a SKIP.
+
+    This unit's write attach to `data/hyxlab.duckdb` had no floor until
+    2026-12-05 (mistakes #283; `trades_backfill.cli` has the story). The
+    floor is asked twice: before anything is fetched, so a full disk costs
+    no request, and again inside the flock before the write, because the
+    pull takes a minute and the disk does not wait. Nothing is lost by
+    stopping: the GDELT watermark and the vintage diff are both read from
+    the archive, so the next run fetches what this one did not land."""
+    try:
+        main()
+    except DiskFloorRefused as e:
+        print(
+            f"[signals] SKIPPED: archive disk FULL ({type(e).__name__}: {str(e)[:160]}) --"
+            " nothing was written; the next run pulls from the same watermark",
+            flush=True,
+        )
+        sys.exit(75)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="hyxlab daily signal pull (ALFRED + GDELT)")
     ap.add_argument("--db", default="data/hyxlab.duckdb")
@@ -243,6 +266,7 @@ def main() -> None:
     ap.add_argument("--skip-gdelt", action="store_true")
     ap.add_argument("--skip-cli", action="store_true", help="no climate-report highs pull")
     args = ap.parse_args()
+    refuse_below_floor(args.db)  # before any request: see `cli`
     sess = requests.Session()
     sess.headers["User-Agent"] = "hyxlab-research"
     now = datetime.now(UTC).replace(tzinfo=None)
@@ -317,6 +341,7 @@ def main() -> None:
         lock_wait_s["write"] = time.monotonic() - t_l
         note_holder(LOCK_FILE)
         try:
+            refuse_below_floor(args.db)
             with held_open(args.db) as store:
                 new_vintages = diff_vintages(store, fetched)
                 nv = store.insert_vintages(new_vintages)
@@ -352,4 +377,4 @@ def lock_wait_line(lock_wait_s: dict[str, float]) -> str:
 
 
 if __name__ == "__main__":
-    main()
+    cli()
