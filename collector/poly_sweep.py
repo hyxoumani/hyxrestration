@@ -37,6 +37,7 @@ from collector.netwait import OutagePause
 from collector.stmtcost import StatementCost
 from collector.sweep import ABORT_CONSEC_DISK_FULL, is_disk_full, wait_for_space
 from collector.venues import polymarket as poly
+from collector.venues import polymarket_prices as polyprices
 from collector.venues import polymarket_tail as polytail
 from hyxlab.diskfloor import refuse_below_floor
 from hyxlab.lockid import instance_lock_or_reason, note_holder
@@ -759,11 +760,152 @@ class TailPlan:
         return {"markets": modes, **self.counts, "margin_s": SINCE_MARGIN_S}
 
 
-def _fetch_market(sess, m, cond, pair, watermarks, now, batch, plan) -> None:
+#: Prices 20 tokens to a request (`polyprices.prices_batch`). Until this is
+#: on, every fetched market costs two `/prices-history` requests and half a
+#: second of pause -- 13,942 requests on 2026-12-05, by arithmetic ~76 min
+#: of an open segment of 125.8. Measured the same day: the batch answers each
+#: token's list point for point as the single endpoint does (23 of 23
+#: tokens), and a token's points from an EARLIER start, cut at its own, are
+#: the points from its own start (4 of 4), so one request can start at the
+#: oldest watermark among its tokens. OFF until the flush trigger's and the
+#: closed walk's first run (12-06) is read: three changes in one first run
+#: would leave `elapsed_min` unattributable.
+PRICES_BATCH = False
+#: A token whose watermark is older than this keeps the single, chunked
+#: path: the batch refuses a span past 15 d (`polyprices.BATCH_MAX_SPAN_S`
+#: is 14), and a day of margin covers a run that starts late.
+PRICE_BATCH_MAX_AGE_S = 13 * 86400
+
+
+class PricePlan:
+    """Which tokens' price history is asked in which batch request, and the
+    run's count of what that did. `TailPlan`'s shape, for the other fetch.
+
+    Batches are built up front in loop order from tokens with a recent
+    watermark, a market's two tokens together, and a batch is fetched when
+    the loop reaches its first member -- inside that market's fetch, so the
+    outage pause covers it -- from the OLDEST watermark among its tokens;
+    each token then takes the points at or after its own start. A token with
+    no watermark (first seen: 62 days in 14-day chunks) or an old one, and
+    every token of a batch the venue refused, is asked singly, as before.
+
+    The audit is the since-walk's: on a market's rotation day
+    (`FULL_TAIL_EVERY_DAYS`) its tokens are asked singly AS WELL, the single
+    answer is what is archived (with anything only the batch held), and
+    `audit_missed` counts the single's points, older than the batch's fetch
+    less `AUDIT_SETTLE_S`, that the batch did not return. A point a batch
+    dropped sits below tomorrow's watermark and is otherwise gone for good.
+    """
+
+    def __init__(self, markets, watermarks: dict, now: datetime) -> None:
+        self.batch_of: dict[str, int] = {}
+        self.batches: list[tuple[int, list[str]]] = []
+        self.rows: dict[int, dict[str, list[dict]] | None] = {}
+        self.fetched_at: dict[int, float] = {}
+        self.day = now.astimezone(UTC).toordinal()
+        self.counts: dict[str, int] = dict.fromkeys(
+            (
+                "batches",
+                "batched_tokens",
+                "points",
+                "single_tokens",
+                "fallback_batches",
+                "fallback_tokens",
+                "audit_tokens",
+                "audit_points",
+                "audit_missed",
+                "batch_extra",
+            ),
+            0,
+        )
+        now_s = now.timestamp()
+        starts: list[int] = []
+        for _cond, pair in markets:
+            mine = []
+            for token in pair:
+                wm = watermarks.get(token)
+                if wm is None or token in self.batch_of:
+                    continue
+                wm_s = wm.replace(tzinfo=UTC).timestamp()
+                if now_s - wm_s <= PRICE_BATCH_MAX_AGE_S:
+                    mine.append((token, int(wm_s) + 1))
+            if not mine:
+                continue
+            if not self.batches or len(self.batches[-1][1]) + len(mine) > polyprices.BATCH_TOKENS:
+                self.batches.append((0, []))
+                starts.append(mine[0][1])
+            b = len(self.batches) - 1
+            for token, start in mine:
+                self.batches[b][1].append(token)
+                self.batch_of[token] = b
+                starts[b] = min(starts[b], start)
+            self.batches[b] = (starts[b], self.batches[b][1])
+
+    def _fetch(self, sess, b: int) -> None:
+        start, tokens = self.batches[b]
+        t_fetch = time.time()
+        got = polyprices.prices_batch(tokens, start, session=sess)
+        time.sleep(REQUEST_PAUSE_S)
+        self.counts["batches"] += 1
+        if got is None:
+            self.counts["fallback_batches"] += 1
+            self.counts["fallback_tokens"] += len(tokens)
+        else:
+            self.fetched_at[b] = t_fetch
+        self.rows[b] = got
+
+    def _single(self, sess, token: str, start: int) -> list[dict]:
+        hist = poly.prices_history_range(token, start, session=sess)
+        time.sleep(REQUEST_PAUSE_S)
+        return hist
+
+    def history(self, sess, token: str, cond: str, start: int) -> list[dict]:
+        """This token's points at or after `start` (epoch s): its batch's,
+        or the single endpoint's when it has no batch or the batch was
+        refused, or both joined on its market's rotation day."""
+        b = self.batch_of.get(token)
+        if b is not None and b not in self.rows:
+            self._fetch(sess, b)
+        got = self.rows.get(b) if b is not None else None
+        c = self.counts
+        if got is None:
+            c["single_tokens"] += 1
+            return self._single(sess, token, start)
+        mine = [h for h in got.get(token, []) if int(h["t"]) >= start]
+        c["batched_tokens"] += 1
+        c["points"] += len(mine)
+        if zlib.crc32(cond.encode()) % FULL_TAIL_EVERY_DAYS != self.day % FULL_TAIL_EVERY_DAYS:
+            return mine
+        single = self._single(sess, token, start)
+        have = {int(h["t"]) for h in mine}
+        hi = self.fetched_at[b] - AUDIT_SETTLE_S
+        window = [h for h in single if int(h["t"]) < hi]
+        missed = sum(1 for h in window if int(h["t"]) not in have)
+        c["audit_tokens"] += 1
+        c["audit_points"] += len(window)
+        c["audit_missed"] += missed
+        if missed:
+            print(
+                f"[poly] price-batch AUDIT: token {token[:10]} of {cond[:16]}: the single"
+                f" request holds {missed} of {len(window)} point(s) the batch did not return",
+                flush=True,
+            )
+        theirs = {int(h["t"]) for h in single}
+        extra = [h for h in mine if int(h["t"]) not in theirs]
+        c["batch_extra"] += len(extra)
+        return single + extra
+
+    def block(self) -> dict:
+        """The done line's `prices_batch`."""
+        return {"planned_tokens": len(self.batch_of), **self.counts}
+
+
+def _fetch_market(sess, m, cond, pair, watermarks, now, batch, plan, prices=None) -> None:
     """The paced fetches for one market: each token's price history from its
     watermark (chunked; the API rejects spans over ~30d) and the trade tail
     as `plan` has it -- since the last run's start, or from offset 0 -- with
-    the tail stops the client recorded."""
+    the tail stops the client recorded. Under `PRICES_BATCH` the history
+    comes through `prices`, which asks 20 tokens to a request."""
     for token, outcome in zip(pair, ("yes", "no"), strict=True):
         wm = watermarks.get(token)
         # First capture reaches the full ~60d retention window; later
@@ -773,9 +915,12 @@ def _fetch_market(sess, m, cond, pair, watermarks, now, batch, plan) -> None:
             if wm
             else int((now - timedelta(days=62)).timestamp())
         )
-        hist = poly.prices_history_range(token, start, session=sess)
+        if prices is not None:
+            hist = prices.history(sess, token, cond, start)
+        else:
+            hist = poly.prices_history_range(token, start, session=sess)
+            time.sleep(REQUEST_PAUSE_S)
         batch["prices"].extend(poly.price_rows(token, cond, outcome, hist))
-        time.sleep(REQUEST_PAUSE_S)
     batch["trades"].extend(plan.tail(sess, cond))
     batch["tail_stops"].extend(poly.take_tail_stops())
 
@@ -914,6 +1059,19 @@ def sweep(
     fetched_closed = [c for c in ids[n_open:] if c in closed_ids and c not in skipped_ids]
     plan = TailPlan(ids[:n_open], floors, stops, resolved, now, closed=fetched_closed)
     print(f"[poly] tail plan: {json.dumps(plan.block()['markets'])}", flush=True)
+    price_plan: PricePlan | None = None
+    if PRICES_BATCH:
+        fetched = [
+            (c, pair)
+            for m, c in zip(markets, ids, strict=True)
+            if c and c not in skipped_ids and (pair := poly.token_pair(m)) is not None
+        ]
+        price_plan = PricePlan(fetched, watermarks, now)
+        print(
+            f"[poly] price plan: {len(price_plan.batch_of)} token(s) in"
+            f" {len(price_plan.batches)} batch(es) of {2 * len(fetched)} to fetch",
+            flush=True,
+        )
 
     for i, m in enumerate(markets):
         cond = m.get("conditionId")
@@ -950,7 +1108,7 @@ def sweep(
                     del batch["prices"][n_p:]
                     del batch["trades"][n_t:]
                     del batch["tail_stops"][n_ts:]
-                    _fetch_market(sess, m, cond, pair, watermarks, now, batch, plan)
+                    _fetch_market(sess, m, cond, pair, watermarks, now, batch, plan, price_plan)
 
                 pause.run(fetch, cond[:16])
         except Exception as exc:
@@ -1034,6 +1192,8 @@ def sweep(
     }
     totals["n_tail_stops"] = batch["n_tail_stops"]
     totals["tail_since"] = plan.block()
+    if price_plan is not None:
+        totals["prices_batch"] = price_plan.block()
     totals["elapsed_min"] = round((time.monotonic() - t0) / 60, 1)
     totals["error_classes"] = error_classes
     totals["net_pauses"] = pause.block()
