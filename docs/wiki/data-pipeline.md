@@ -2468,7 +2468,12 @@ audit singles in 22 s; 4,046 settled points identical on 200 of 200
 tokens; audit 0 missed of 744. Estimated ~87 min off a run (`elapsed_min`
 267 -> ~180). Off until the 12-06 run (flush trigger, closed walk) is
 read; the flip and its predictions are in status.md's 12-05 third entry.
-First-seen tokens' 14-day chunks are still singles.
+QA's `polymarket since-walk audited clean` reads the block's audit from
+the same done line (FAIL on `audit_missed`, on most planned tokens
+falling back, on 100+ batched tokens with none audited). First-seen
+tokens' 14-day chunks are still singles; probed 12-05: five batched
+chunks return a new token's 62 days identical to the single path (3 of 3
+tokens, 1,403-1,408 points), so the plan can take them too.
 
 **The tape backfill (`collector/poly_tape_backfill.py`, built 12-05, by
 hand, NOT yet run).** Counts the population on the newest backup slot
