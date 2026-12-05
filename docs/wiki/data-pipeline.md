@@ -2448,6 +2448,21 @@ the fetching a kill loses, ~22 min of a quiet open segment). Read the
 next done line's `attach_wait: N attaches` (predicted 26-46),
 `flush_steps_min.trades` (3-8 min) and `held ... in total` (350-800 s).
 
+**Prices are still one request a token (lead, 12-05; client built, caller
+not).** Each fetched market costs two `/prices-history` requests and half
+a second of pause: 13,942 requests on 12-05 and, by arithmetic, ~76 min of
+the open segment's 125.8. The CLOB serves 20 tokens to a request
+(`POST /batch-prices-history`, contract in [venues](venues.md); 23 of 23
+tokens equal to the single endpoint point for point), and on the slot
+every token that gained points in a run had its watermark inside 26 h of
+the run's start (median 20 new points), so a batch is 20 tokens from the
+oldest watermark among them. `polymarket_prices.prices_batch` is the
+client; the plan that calls it (batches in loop order, singles for a
+token with no recent watermark and for a refused batch, a rotation-day
+audit against singles, a switch shipped off) is designed in status.md's
+12-05 09:27Z entry and not built. Estimated: ~700 requests for 13,942,
+`elapsed_min` 267 -> ~180.
+
 **The tape backfill (`collector/poly_tape_backfill.py`, built 12-05, by
 hand, NOT yet run).** Counts the population on the newest backup slot
 (`--min-prints/--max-prints`, default exactly 3,000: 4,297 markets on the

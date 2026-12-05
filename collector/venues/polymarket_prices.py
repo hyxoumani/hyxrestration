@@ -41,7 +41,7 @@ def prices_batch(
     """token -> `[{'t': epoch_s, 'p': price}]` for every token asked, from
     ONE request; `None` when the venue did not answer with a history map.
 
-    Probed 2026-12-05 (three probes, ~75 paced requests): the body is
+    Probed 2026-12-05 (three probes, 57 paced requests): the body is
     `{"markets": [...], "start_ts", "end_ts", "fidelity"}` (snake_case; the
     single endpoint's camelCase names are a 400 here) and the answer
     `{"history": {token: [...]}}`. For 20 of 20 tokens checked -- six at the

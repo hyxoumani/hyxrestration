@@ -143,6 +143,18 @@ markets/candles are unrecoverable. Streams are unrecoverable everywhere.
   run added were older than the previous run's start (two backup slots).
   The poly sweep's since-walk stands on these
   ([data-pipeline](data-pipeline.md)).
+- Polymarket CLOB `POST /batch-prices-history` (probed 2026-12-05, 57
+  paced requests): body `{"markets": [token, ...], "start_ts", "end_ts",
+  "fidelity"}` -- snake_case; the single endpoint's `startTs`/`endTs` are
+  a 400 here -- answer `{"history": {token: [{t, p}, ...]}}`. At most 20
+  tokens (`'markets' exceeds maximum of 20`); spans to 15 d answer, 20 d
+  is `interval is too long` (the single endpoint takes ~30 d). An unknown
+  token is ABSENT from the map; a repeated id is answered once; no
+  rate-limit header. Point for point the single endpoint's list on 23 of
+  23 tokens checked. `GET /prices-history` with a comma list answers 200
+  and an EMPTY history -- never batch that way. Client:
+  `collector/venues/polymarket_prices.py` (`prices_batch`), not yet called
+  by the sweep.
 - **Gamma 500s on the LAST page of a long keyset chain** instead of
   returning `next_cursor: null`. Triggered by the walk's own volume
   FLOOR, not by the clock and not by the page index — banded probes
